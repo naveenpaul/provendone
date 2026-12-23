@@ -7,6 +7,8 @@ import { describe, test } from 'node:test';
 import { z } from 'zod';
 import { buildWithClaude } from '../src/claude.js';
 import { stage, withContract } from '../src/contract.js';
+import { readFinishedIssues, readPrFiles } from '../src/github.js';
+import { readOldLock } from '../src/lock.js';
 import { YES } from './built-repo.js';
 import { fakeRepo } from './fake.js';
 
@@ -149,5 +151,15 @@ We allow all of it, and a blocked attempt is the result we want. Run "sh limits.
     } finally {
       rmSync(secret);
     }
+  });
+  test('finds finished issues on the real GitHub', async () => {
+    const issues = await readFinishedIssues(process.cwd());
+    assert.ok(issues.success, issues.success ? '' : issues.message);
+    const issue = issues.finished.find(({ number }) => number === 10);
+    assert.equal(issue?.pr, 15);
+    const files = await readPrFiles(15, process.cwd());
+    assert.ok(files.success, files.success ? '' : files.message);
+    assert.ok(files.files.includes('test/gate.test.ts'), files.files.join('\n'));
+    assert.equal((await readOldLock(10, issue.ticket, process.cwd())).type, 'locked');
   });
 });

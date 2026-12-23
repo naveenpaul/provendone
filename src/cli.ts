@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
 import { build } from './build.js';
-import { check, describe, type CheckedItem, type Person, type Request } from './check.js';
+import { check, describe, type CheckedItem, type OldProof, type Person, type Request } from './check.js';
 import { clarify } from './clarify.js';
-import { gate, NO_CONTRACT } from './gate.js';
+import type { ChangedTest } from './finished.js';
+import { APPROVED, gate, NO_CONTRACT, type GateResult } from './gate.js';
 import type { Workplace } from './git.js';
 import { pr } from './pr.js';
 
@@ -13,6 +14,9 @@ const USAGE = `Usage:
   provendone check <issue number>    Run the proof of every done item, and tick the proven ones in the issue
   provendone pr <issue number>       Prove everything again, then open a PR. If anything is missing, list it instead
   provendone gate <PR number>        Check that a PR meets its locked contract. GitHub runs this on every PR`;
+
+const OLDER_THAN_MAIN = 'If the branch is older than that finished work, bring in the main branch first.';
+const HOW_TO_APPROVE = `someone with write access must agree to the changed tests by adding the label "${APPROVED}".`;
 
 const [command, number = ''] = process.argv.slice(2);
 if (!/^\d+$/.test(number)) fail(USAGE, 2);
@@ -101,14 +105,19 @@ async function runPr(): Promise<void> {
   switch (result.type) {
     case 'opened':
       console.log(`\nEverything in issue #${number} is proven. Opened a PR:\n  ${result.url}`);
+      showWaiting(result.changed);
       break;
     case 'updated':
       console.log(`\nEverything in issue #${number} is proven. The PR that was already open has the checked commit:\n  ${result.url}`);
+      showWaiting(result.changed);
       break;
     case 'not done':
       console.log('\nStill missing:');
       showItems(result.missing);
       fail(`\nNot everything in issue #${number} is proven, so nothing was uploaded and no PR was opened.`);
+    case 'breaks finished issues':
+      showBroken(result.broken);
+      fail(`\nThe new work breaks finished work, so nothing was uploaded and no PR was opened.\n${OLDER_THAN_MAIN}`);
     case 'not committed':
       failNotCommitted(result);
     case 'failed':
@@ -120,22 +129,51 @@ async function runGate(): Promise<void> {
   console.log(`Checking PR #${number}. This can take a while.`);
   const result = await gate(Number(number), process.cwd());
   switch (result.type) {
-    case 'no contract needed':
-      console.log(`\nPassed: ${result.by} added the label "${NO_CONTRACT}".`);
-      break;
     case 'not one issue': {
       const linked = result.issues.length === 0 ? 'no issue' : result.issues.map((issue) => `${issue.repo}#${issue.number}`).join(', ');
       fail(`Blocked: a PR must link exactly one issue from this repo, for example with "Closes #7" in its description. This one links ${linked}.\nIf it needs no contract, someone with write access can add the label "${NO_CONTRACT}".`);
     }
-    case 'all done':
-    case 'not done':
-      showItems(result.items);
-      if (result.type === 'not done') fail(`\nBlocked: not everything in issue #${result.issue} is proven for commit ${result.commit}.`);
-      console.log(`\nPassed: everything in issue #${result.issue} is proven for commit ${result.commit}.`);
+    case 'passed':
+    case 'blocked':
+      showGate(result);
       break;
     case 'failed':
       fail(`Blocked: ${result.message}`);
   }
+}
+
+function showGate({ type, commit, own, broken, oldTests }: Extract<GateResult, { type: 'passed' | 'blocked' }>): void {
+  if (own.type !== 'no contract needed') showItems(own.items);
+  showBroken(broken);
+  if (oldTests.type !== 'unchanged') {
+    console.log(`\nThis PR changes tests of finished issues:\n${listTests(oldTests.tests)}`);
+    if (oldTests.type === 'approved') console.log(`  ${oldTests.by} added the label "${APPROVED}".`);
+  }
+
+  const why = [
+    ...(own.type === 'not done' ? [`not everything in issue #${own.issue} is proven for commit ${commit}.`] : []),
+    ...(broken.length > 0 ? [`commit ${commit} breaks finished work. ${OLDER_THAN_MAIN}`] : []),
+    ...(oldTests.type === 'waiting for approval' ? [`${HOW_TO_APPROVE} It must be added after the latest commit, so if it is already there, remove it and add it again.`] : []),
+  ];
+  if (type === 'blocked') fail(`\n${why.map((reason) => `Blocked: ${reason}`).join('\n')}`);
+  console.log(own.type === 'no contract needed'
+    ? `\nPassed: ${own.by} added the label "${NO_CONTRACT}", and finished work still works.`
+    : `\nPassed: everything in issue #${own.issue} is proven for commit ${commit}.`);
+}
+
+function showBroken(broken: OldProof[]): void {
+  for (const { issue, item } of broken) {
+    console.log(`\nFinished issue #${issue} no longer works:`);
+    showItems([{ item, result: { type: 'fails' } }]);
+  }
+}
+
+function showWaiting(changed: ChangedTest[]): void {
+  if (changed.length > 0) console.log(`\nIt changes tests of finished issues:\n${listTests(changed)}\nBefore it can be merged, ${HOW_TO_APPROVE}`);
+}
+
+function listTests(tests: ChangedTest[]): string {
+  return tests.map(({ file, change, issues }) => `  ${visible(file)} was ${change}. Finished issue: ${issues.map((issue) => `#${issue}`).join(', ')}`).join('\n');
 }
 
 /** Only an answer typed in a terminal counts, after the person could read the question there. */

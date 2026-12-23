@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { BALANCE, builtRepo, command, countedItem, NOT_RUN, PHONE, QUESTION, shown, tick, TITLE, untick, YES } from './built-repo.js';
+import { BALANCE, BROKEN_PRICE, builtRepo, command, countedItem, NOT_RUN, OLD_TESTS, PHONE, PRICE, QUESTION, repoWithOldWork, shown, tick, TITLE, untick, YES } from './built-repo.js';
 
 const PR = ['pr', '7'];
 const BRANCH = 'provendone/issue-7';
@@ -141,5 +141,51 @@ describe('pr', { concurrency: 4 }, () => {
     assert.equal(runs(), 2);
     assert.equal(repo.prs().length, 1);
     assert.equal(uploadedWork(repo), head(repo));
+  });
+  test('opens nothing when a finished issue breaks', async () => {
+    const repo = await repoWithOldWork({ 'price.js': BROKEN_PRICE });
+    const { stdout, stderr } = await stops(repo);
+    assert.ok(stdout.includes(`Finished issue #5 no longer works:\n\n${shown(PRICE, 'not proven: fails')}`), stdout);
+    assert.match(stderr, /no PR was opened/);
+
+    repo.change({ 'price.js': 'exports.price = (count) => 100 * count;\n' });
+    const { status, stdout: fixed, stderr: error } = await repo.run(PR);
+    assert.equal(status, 0, fixed + error);
+    assert.equal(repo.prs().length, 1);
+  });
+
+  test('lists changed and deleted old tests in the PR', async () => {
+    const repo = await repoWithOldWork();
+    const oldTest = OLD_TESTS['test/price.test.js'];
+    const CHANGED = '- `test/price.test.js` was changed. Finished issue: #5\n';
+    const DELETED = '- `test/total.js` was deleted. Finished issue: #5\n';
+    const run = async () => {
+      const { status, stdout, stderr } = await repo.run(PR);
+      assert.equal(status, 0, stdout + stderr);
+      assert.equal(uploadedWork(repo), head(repo));
+      const [opened, ...others] = repo.prs();
+      assert.ok(opened);
+      assert.deepEqual(others, []);
+      return { opened, stdout };
+    };
+
+    repo.change({ 'test/price.test.js': oldTest.replace('price(1), 100', 'price(1), price(1)'), 'test/total.js': null });
+    const first = await run();
+    assert.ok(first.opened.body.includes(CHANGED), first.opened.body);
+    assert.ok(first.opened.body.includes(DELETED), first.opened.body);
+    assert.match(first.opened.body, /test changes approved/);
+    assert.match(first.stdout, /test\/total\.js was deleted/);
+
+    // A person writes around the list. Only the list may change.
+    repo.setPrs([{ ...first.opened, body: `Read this first.\n${first.opened.body}Read this last.\n` }]);
+    repo.change({ 'test/total.js': OLD_TESTS['test/total.js'] });
+    const second = await run();
+    assert.equal(second.opened.body, `Read this first.\n${first.opened.body}Read this last.\n`.replace(DELETED, ''));
+    assert.ok(second.opened.body.includes(CHANGED), second.opened.body);
+
+    repo.change({ 'test/price.test.js': oldTest });
+    const third = await run();
+    assert.doesNotMatch(third.opened.body, /test\/price\.test\.js|test changes approved/);
+    assert.match(third.opened.body, /^Read this first\.\nCloses #7\n[^]*Read this last\.\n$/);
   });
 });

@@ -1,4 +1,4 @@
-import { lockedBy, stage, type DoneItem, type Ticket } from './contract.js';
+import { everLockedBy, lockedBy, stage, type DoneItem, type Ticket } from './contract.js';
 import { readAccess, readHistory, readIssue } from './github.js';
 
 type Failed = { type: 'failed'; message: string };
@@ -29,4 +29,24 @@ export async function readLockedTicket(number: number, cwd: string): Promise<Loc
     return { type: 'failed', message: `Issue #${number} is not locked. Run: provendone clarify ${number}` };
   }
   return { type: 'locked', ticket, doneItems: now.doneItems };
+}
+
+export type OldLock = { type: 'locked'; doneItems: DoneItem[] } | { type: 'broken lock' } | { type: 'never locked' } | Failed;
+
+/** The lock of a finished issue. Once someone with write access locked it, later edits can break that lock but never hide it. */
+export async function readOldLock(number: number, ticket: Ticket, cwd: string): Promise<OldLock> {
+  const now = stage(ticket);
+  if (now.type === 'ticked') {
+    const lock = await checkLock(number, ticket, cwd);
+    if (lock.type === 'failed') return lock;
+    if (lock.type === 'locked') return { type: 'locked', doneItems: now.doneItems };
+  }
+  const history = await readHistory(number, cwd);
+  if (!history.success) return { type: 'failed', message: history.message };
+  for (const by of everLockedBy(history.edits)) {
+    const access = await readAccess(by, cwd);
+    if (!access.success) return { type: 'failed', message: access.message };
+    if (access.canWrite) return { type: 'broken lock' };
+  }
+  return { type: 'never locked' };
 }

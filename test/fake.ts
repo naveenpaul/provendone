@@ -11,8 +11,19 @@ const asWork = (a: unknown) =>
 type State = { title: string; edits: { editor: string; body: string }[] }; // Newest first, like GitHub.
 /** An open PR on the fake GitHub. */
 export type Pr = { url: string; isCrossRepository: boolean; head: string; base: string; title: string; body: string; draft: boolean };
+type AddedLabel = { name: string; by: string };
 /** What the fake GitHub knows about PR #3. Labels are listed in the order they were added. */
-export type Pull = { issues: string[]; labels: { name: string; by: string }[] };
+export type Pull = { issues: string[]; labels: AddedLabel[] };
+/** A closed or open issue other than #7. `files` are what its PR added or changed. That PR's number is 100 more than the issue's. */
+export type OldIssue = {
+  title: string;
+  edits: State['edits'];
+  state: 'OPEN' | 'CLOSED';
+  stateReason: 'COMPLETED' | 'NOT_PLANNED' | null;
+  closedBy: 'merged PR' | 'commit of a merged PR' | 'commit without a PR' | 'closed PR' | 'person';
+  labels: AddedLabel[];
+  files: string[];
+};
 /** What the person types into the CLI, and whether that is in a terminal. */
 export type Typing = { terminal: boolean; text: string };
 export type Run = { status: number | null; stdout: string; stderr: string };
@@ -37,7 +48,18 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
   setPrs([]);
   const signIn = (login: string) => writeFileSync(path('login'), login);
   signIn('owner');
-  const setPull = (pull: Pull) => writeFileSync(path('pull.json'), JSON.stringify(pull));
+  let minutes = 0;
+  /** GitHub's clock. Every event is a minute after the one before it. */
+  const now = () => new Date(Date.UTC(2026, 0, 1, 0, ++minutes)).toISOString();
+  const stamp = (labels: AddedLabel[]) => labels.map((label) => ({ ...label, at: now() }));
+  type SavedPull = Omit<Pull, 'labels'> & { labels: (AddedLabel & { at: string })[] };
+  const savePull = (pull: SavedPull) => writeFileSync(path('pull.json'), JSON.stringify(pull));
+  const readPull = () => JSON.parse(readFileSync(path('pull.json'), 'utf8')) as SavedPull;
+  const setPull = (pull: Pull) => savePull({ ...pull, labels: stamp(pull.labels) });
+  const pushes: { after: string; timestamp: string }[] = []; // Newest first, like GitHub.
+  const old: Record<number, OldIssue> = {};
+  const saveOld = () => writeFileSync(path('old.json'), JSON.stringify(old));
+  saveOld();
 
   writeFileSync(join(repo, 'package.json'), '{ "name": "shop", "private": true, "scripts": { "test": "node --test" } }');
   program('gh', `
@@ -45,11 +67,17 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     const issue = JSON.parse(fs.readFileSync(at('issue.json'), 'utf8'));
     const down = fs.existsSync(at('down')) ? fs.readFileSync(at('down'), 'utf8') : null;
     if (down !== null && args.join(' ').includes(down)) { console.error('HTTP 502: made-up outage'); process.exit(1); }
+    const old = JSON.parse(fs.readFileSync(at('old.json'), 'utf8'));
+    const lines = (values) => { for (const value of values) console.log(JSON.stringify(value)); }; // Like --paginate with --jq.
+    const labelFields = (labels) => ({
+      labels: { nodes: labels.map(({ name }) => ({ name })) },
+      labelEvents: { nodes: labels.map(({ name, by, at }) => ({ createdAt: at ?? '2026-01-01T00:00:00Z', actor: { login: by }, label: { name } })) },
+    });
     if (args[0] === 'repo') console.log('main');
     else if (args[0] === 'pr') {
       const prs = JSON.parse(fs.readFileSync(at('prs.json'), 'utf8'));
       const value = (name) => args[args.indexOf(name) + 1];
-      if (args[1] === 'list') console.log(JSON.stringify(prs.filter((pr) => pr.head === value('--head'))));
+      if (args[1] === 'list') console.log(JSON.stringify(prs.map((pr, index) => ({ number: index + 1, ...pr })).filter((pr) => pr.head === value('--head'))));
       else if (args[1] === 'create') {
         require('node:child_process').execFileSync('git', ['--git-dir', at('github.git'), 'rev-parse', '--verify', 'refs/heads/' + value('--head')]);
         const url = 'https://github.example.test/shop/pull/' + (prs.length + 1);
@@ -63,15 +91,41 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
       const { issues, labels } = JSON.parse(fs.readFileSync(at('pull.json'), 'utf8'));
       const pullRequest = {
         closingIssuesReferences: { nodes: issues.map((issue) => ({ number: Number(issue.split('#')[1]), repository: { nameWithOwner: issue.split('#')[0] } })) },
-        labels: { nodes: labels.map(({ name }) => ({ name })) },
-        timelineItems: { nodes: labels.map(({ name, by }) => ({ actor: { login: by }, label: { name } })) },
+        headRefName: 'provendone/issue-7',
+        headRepository: { nameWithOwner: 'made-up/shop' },
+        ...labelFields(labels),
       };
       console.log(JSON.stringify({ data: { repository: { nameWithOwner: 'made-up/shop', pullRequest } } }));
     }
+    else if (args[1] === 'graphql' && args.join(' ').includes('issues(')) {
+      const repository = { nameWithOwner: 'made-up/shop' };
+      const closers = (number) => ({
+        'merged PR': { __typename: 'PullRequest', number, merged: true, repository },
+        'commit of a merged PR': { __typename: 'Commit', associatedPullRequests: { nodes: [{ number, merged: true, repository }] } },
+        'commit without a PR': { __typename: 'Commit', associatedPullRequests: { nodes: [] } },
+        'closed PR': { __typename: 'PullRequest', number, merged: false, repository },
+        person: null,
+      });
+      const closedOnly = args.join(' ').includes('states: CLOSED');
+      lines(Object.entries(old).filter(([, { state }]) => state === 'CLOSED' || !closedOnly).map(([number, { title, edits, stateReason, closedBy, labels }]) => ({
+        repo: 'made-up/shop', number: Number(number), title, body: edits[0].body, stateReason, ...labelFields(labels),
+        closedEvents: { nodes: [{ closer: closers(100 + Number(number))[closedBy] }] },
+      })));
+    }
     else if (args[1] === 'graphql') {
-      const nodes = issue.edits.map((e) => ({ editor: { login: e.editor }, diff: e.body }));
-      console.log(JSON.stringify({ data: { repository: { issue: { userContentEdits: { nodes } } } } }));
-    } else if (args[1] === 'user') console.log(fs.readFileSync(at('login'), 'utf8'));
+      const number = args.find((arg) => arg.startsWith('number=')).slice('number='.length);
+      const { edits } = number === '7' ? issue : old[number];
+      lines(edits.map((e) => ({ editor: { login: e.editor }, diff: e.body })));
+    }
+    else if (args.includes('PATCH')) {
+      const prs = JSON.parse(fs.readFileSync(at('prs.json'), 'utf8'));
+      const { body } = JSON.parse(fs.readFileSync(0, 'utf8'));
+      const number = Number(args.find((arg) => arg.startsWith('repos/')).split('/').at(-1));
+      fs.writeFileSync(at('prs.json'), JSON.stringify(prs.map((pr, index) => (index + 1 === number ? { ...pr, body } : pr))));
+    }
+    else if (args.includes('repos/made-up/shop/activity')) console.log(fs.readFileSync(at('pushes.json'), 'utf8'));
+    else if (args.join(' ').includes('/files?')) lines(old[args.join(' ').match(/pulls\\/1(\\d\\d)\\/files/)[1].replace(/^0/, '')].files);
+    else if (args[1] === 'user') console.log(fs.readFileSync(at('login'), 'utf8'));
     else if (args[0] === 'api') console.log(args[1].includes('/owner/') ? 'admin' : 'read');
     else if (args[2] !== '7') { console.error('issue not found'); process.exit(1); }
     else if (args[1] === 'view') console.log(JSON.stringify({ title: issue.title, body: issue.edits[0].body }));
@@ -147,6 +201,29 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     hide: (file: string) => writeFileSync(path('hide'), file),
     setPrs,
     setPull,
+    /** Adds a label to PR #3 now. */
+    label: (name: string, by: string) => savePull({ ...readPull(), labels: [...readPull().labels, ...stamp([{ name, by }])] }),
+    unlabel: (name: string) => savePull({ ...readPull(), labels: readPull().labels.filter((label) => label.name !== name) }),
+    /** GitHub notes that this commit arrived now. */
+    arrived(commit: string) {
+      pushes.unshift({ after: commit, timestamp: now() });
+      writeFileSync(path('pushes.json'), JSON.stringify(pushes));
+    },
+    /** Adds an old issue, or changes one. */
+    setOld(number: number, issue: OldIssue) {
+      old[number] = issue;
+      saveOld();
+    },
+    changeOld(number: number, change: (issue: OldIssue) => Partial<OldIssue>) {
+      const issue = old[number];
+      if (issue === undefined) throw new Error(`There is no issue #${number}`);
+      old[number] = { ...issue, ...change(issue) };
+      saveOld();
+    },
+    oldBody: (number: number) => old[number]?.edits[0]?.body ?? '',
+    editOld(number: number, editor: string, change: (body: string) => string) {
+      this.changeOld(number, ({ edits }) => ({ edits: [{ editor, body: change(edits[0]?.body ?? '') }, ...edits] }));
+    },
     /** Every `gh` call that contains this text fails. */
     breakGitHub: (call: string) => writeFileSync(path('down'), call),
     prs: () => JSON.parse(readFileSync(path('prs.json'), 'utf8')) as Pr[],
