@@ -49,16 +49,23 @@ export async function turnOffLimits(): Promise<void> {
   await SandboxManager.reset();
 }
 
+/** The sandbox reads its settings from this process, so commands that run side by side are prepared one after another. */
+let lastPrepared: Promise<unknown> = Promise.resolve();
+
 /** Runs a shell command in the copy of the repo. It can only change that place, except its `.git`. */
 export async function runLimited(command: string, { folder, repo }: Place): Promise<Run> {
   const temp = join(folder, 'tmp');
   let limited: string;
   try {
     await mkdir(temp, { recursive: true });
-    process.env['CLAUDE_CODE_TMPDIR'] = temp; // How the sandbox is told which TMPDIR to give the command.
-    limited = await SandboxManager.wrapWithSandbox(command, undefined, {
-      filesystem: { denyRead: ['~'], allowRead: [folder, NODE_FOLDER, SANDBOX_FOLDER], allowWrite: [folder], denyWrite: [join(repo, '.git')] },
+    const prepared = lastPrepared.then(() => {
+      process.env['CLAUDE_CODE_TMPDIR'] = temp; // How the sandbox is told which TMPDIR to give the command.
+      return SandboxManager.wrapWithSandbox(command, undefined, {
+        filesystem: { denyRead: ['~'], allowRead: [folder, NODE_FOLDER, SANDBOX_FOLDER], allowWrite: [folder], denyWrite: [join(repo, '.git')] },
+      });
     });
+    lastPrepared = prepared.catch(() => {}); // Reported below. It must not stop the next command.
+    limited = await prepared;
   } catch (error) {
     return { success: false, message: reason(error) };
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { withContract, type DoneItem } from '../src/contract.js';
@@ -61,6 +61,14 @@ export async function builtRepo(doneItems: DoneItem[], files: Record<string, str
   };
   write(repo.workplace, files);
   commit();
+  /** Commits more work. Null deletes a file. */
+  const change = (all: Record<string, string | null>) => {
+    for (const [name, text] of Object.entries(all)) {
+      if (text === null) rmSync(join(repo.workplace, name));
+      else write(repo.workplace, { [name]: text });
+    }
+    commit();
+  };
   const latest = () => repo.git(['rev-parse', 'HEAD'], repo.workplace).slice(0, 7);
   const newerCommit = () => {
     const old = latest();
@@ -68,5 +76,36 @@ export async function builtRepo(doneItems: DoneItem[], files: Record<string, str
     commit();
     assert.notEqual(latest(), old);
   };
-  return { ...repo, commit, latest, newerCommit };
+  return { ...repo, commit, change, latest, newerCommit };
+}
+
+/** An old feature on the main branch, and the tests of its finished issue #5. */
+export const OLD_TESTS = {
+  'test/price.test.js': `const { test } = require('node:test');
+const assert = require('node:assert');
+const { price } = require('../price.js');
+
+test('one costs 100', () => {
+  assert.equal(price(1), 100);
+});
+`,
+  'test/total.js': `require('node:assert').equal(require('../price.js').price(3), 300);\n`,
+};
+export const OLD_FEATURE = { 'price.js': 'exports.price = (count) => count * 100;\n', ...OLD_TESTS };
+export const BROKEN_PRICE = 'exports.price = () => 0;\n';
+export const PRICE = command('Two cost 200', `node -e "process.exit(require('./price.js').price(2) === 200 ? 0 : 1)"`);
+
+/** Adds an issue that someone with write access locked, and that a merged PR closed as completed. */
+export function finishedIssue(repo: ReturnType<typeof fakeRepo>, number = 5, doneItems = [PRICE], files = Object.keys(OLD_FEATURE)) {
+  const title = `Old feature ${number}`;
+  const body = withContract({ title, description: 'An old feature.' }, { requirements: [{ text: 'It works.', source: 'human' }], outOfScope: [], doneItems });
+  repo.setOld(number, { title, edits: [{ editor: 'owner', body }], state: 'CLOSED', stateReason: 'COMPLETED', closedBy: 'merged PR', labels: [], files });
+  repo.editOld(number, 'owner', tick('Lock this feature'));
+}
+
+/** Work for issue #7 on a repo where issue #5 is finished. */
+export async function repoWithOldWork(files: Record<string, string> = {}, onMain: Record<string, string> = OLD_FEATURE) {
+  const repo = await builtRepo([BALANCE], { ...FEATURE, ...files }, onMain);
+  finishedIssue(repo);
+  return repo;
 }

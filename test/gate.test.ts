@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { BALANCE, builtRepo, changeAndLock, command, countedItem, NOT_RUN, PHONE, shown, tick, untick, YES } from './built-repo.js';
+import { BALANCE, BROKEN_PRICE, builtRepo, changeAndLock, command, countedItem, FEATURE, finishedIssue, NOT_RUN, OLD_FEATURE, OLD_TESTS, PHONE, PRICE, repoWithOldWork, shown, tick, untick, YES } from './built-repo.js';
 import type { Pull } from './fake.js';
 
 const GATE = ['gate', '3'];
@@ -11,10 +12,29 @@ const WAITING = shown(PHONE, 'waiting for a person');
 
 type Repo = Awaited<ReturnType<typeof builtRepo>>;
 
-/** Uploads the latest work as the latest commit of PR #3. */
-function push(repo: Repo, pull: Pull = LINKED) {
+/** Uploads the latest work as the latest commit of PR #3. Its labels stay as they are. */
+function upload(repo: Repo) {
   repo.git(['push', '-q', '--force', 'origin', 'HEAD:refs/pull/3/head'], repo.workplace);
+  repo.arrived(repo.git(['rev-parse', 'HEAD'], repo.workplace));
+}
+
+/** Uploads the latest work, and sets everything else about PR #3. */
+function push(repo: Repo, pull: Pull = LINKED) {
+  upload(repo);
   repo.setPull(pull);
+}
+
+const APPROVED = 'test changes approved';
+const PRICE_TEST = 'test/price.test.js';
+const OLD_TEST = OLD_TESTS[PRICE_TEST];
+const CHANGED_TEST = OLD_TEST.replace('price(1), 100', 'price(1), price(1)');
+const BROKEN = `Finished issue #5 no longer works:\n\n${shown(PRICE, 'not proven: fails')}`;
+
+/** The gate must block only because a person hasn't agreed to these changed tests yet. */
+async function waitsForApproval(repo: Repo, ...tests: string[]) {
+  const { stdout, stderr } = await blocks(repo);
+  for (const test of tests) assert.ok(stdout.includes(`  ${test}. Finished issue: #5\n`), stdout);
+  assert.match(stderr, /^\nBlocked: someone with write access must agree to the changed tests by adding the label "test changes approved"\..*\n$/);
 }
 
 async function passes(repo: Repo) {
@@ -189,5 +209,213 @@ describe('gate', { concurrency: 4 }, () => {
     assert.equal((await check(failing)).status, 1);
     assert.match(failing.body(), /Saved result: failed/);
     await rejects(failing, bad, 'a failure');
+  });
+  test('blocks a PR that breaks a finished issue', async () => {
+    const repo = await repoWithOldWork({ 'price.js': BROKEN_PRICE });
+    push(repo);
+    const { stdout, stderr } = await blocks(repo);
+    assert.ok(stdout.includes(BROKEN), stdout);
+    assert.ok(stdout.includes(shown(BALANCE, 'proven')), stdout);
+    assert.match(stderr, /breaks finished work/);
+
+    repo.change({ 'price.js': 'exports.price = (count) => 100 * count;\n' });
+    upload(repo);
+    await passes(repo);
+  });
+
+  test('only counts issues completed by a merged PR', async () => {
+    const repo = await repoWithOldWork({ 'price.js': BROKEN_PRICE });
+    push(repo);
+    repo.changeOld(5, () => ({ state: 'OPEN', stateReason: null }));
+    await passes(repo);
+    repo.changeOld(5, () => ({ state: 'CLOSED', stateReason: 'NOT_PLANNED' }));
+    await passes(repo);
+    for (const closedBy of ['person', 'closed PR', 'commit without a PR'] as const) {
+      repo.changeOld(5, () => ({ stateReason: 'COMPLETED', closedBy }));
+      await passes(repo);
+    }
+    for (const closedBy of ['merged PR', 'commit of a merged PR'] as const) {
+      repo.changeOld(5, () => ({ closedBy }));
+      assert.ok((await blocks(repo)).stdout.includes(BROKEN), closedBy);
+    }
+  });
+
+  test('changed old tests wait for approval', async () => {
+    const skipped = OLD_TEST.replace(`test('one costs 100', () => {\n`, `test('one costs 100', (t) => {\n  t.skip();\n`);
+    const inside = OLD_TEST.replace('  assert', '  return;\n  assert');
+    assert.ok(new Set([OLD_TEST, CHANGED_TEST, skipped, inside]).size === 4);
+    const repo = await repoWithOldWork();
+    push(repo);
+    await passes(repo);
+    for (const text of [CHANGED_TEST, skipped, inside]) {
+      repo.change({ [PRICE_TEST]: text });
+      upload(repo);
+      await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+    }
+    repo.change({ [PRICE_TEST]: CHANGED_TEST, 'test/total.js': null });
+    upload(repo);
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`, 'test/total.js was deleted');
+
+    repo.label(APPROVED, 'stranger');
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`, 'test/total.js was deleted');
+    repo.unlabel(APPROVED);
+    repo.label(APPROVED, 'owner');
+    const { stdout } = await passes(repo);
+    assert.match(stdout, /owner added the label "test changes approved"/);
+    assert.match(stdout, /test\/total\.js was deleted/);
+  });
+
+  test('only adding new tests needs no approval', async () => {
+    const added = `${OLD_TEST}\ntest('two cost 200', () => {\n  assert.equal(price(2), 200);\n});\n`;
+    const repo = await repoWithOldWork({ [PRICE_TEST]: added });
+    push(repo);
+    await passes(repo);
+    repo.change({ [PRICE_TEST]: added.replace('price(1), 100', 'price(1), price(1)') });
+    upload(repo);
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+  });
+
+  test('a newer commit cancels the approval', async () => {
+    const repo = await repoWithOldWork({ [PRICE_TEST]: CHANGED_TEST });
+    push(repo);
+    repo.label(APPROVED, 'owner');
+    await passes(repo);
+
+    process.env['GIT_COMMITTER_DATE'] = process.env['GIT_AUTHOR_DATE'] = '2001-01-01T00:00:00Z';
+    repo.newerCommit();
+    delete process.env['GIT_COMMITTER_DATE'];
+    delete process.env['GIT_AUTHOR_DATE'];
+    assert.match(repo.git(['log', '-1', '--format=%aI %cI'], repo.workplace), /^2001-01-01\S+ 2001-01-01/);
+    upload(repo);
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+
+    repo.unlabel(APPROVED);
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+    repo.label(APPROVED, 'owner');
+    await passes(repo);
+  });
+
+  test('a retired issue is neither run nor flagged', async () => {
+    const repo = await repoWithOldWork({ 'price.js': BROKEN_PRICE, [PRICE_TEST]: CHANGED_TEST });
+    push(repo);
+    const isBlocked = async () => {
+      const { stdout } = await blocks(repo);
+      assert.ok(stdout.includes(BROKEN), stdout);
+      assert.ok(stdout.includes(`${PRICE_TEST} was changed`), stdout);
+    };
+    await isBlocked();
+    repo.changeOld(5, () => ({ labels: [{ name: 'retired', by: 'owner' }] }));
+    const { stdout } = await passes(repo);
+    assert.doesNotMatch(stdout, /#5|price/);
+    repo.changeOld(5, () => ({ labels: [] }));
+    await isBlocked();
+    repo.changeOld(5, () => ({ labels: [{ name: 'retired', by: 'stranger' }] }));
+    await isBlocked();
+  });
+
+  test('no contract needed still protects finished issues', async () => {
+    const repo = await repoWithOldWork();
+    push(repo, { issues: [], labels: [{ name: 'no contract needed', by: 'owner' }] });
+    await passes(repo);
+    repo.change({ 'price.js': BROKEN_PRICE });
+    upload(repo);
+    assert.ok((await blocks(repo)).stdout.includes(BROKEN));
+    repo.change({ 'price.js': OLD_FEATURE['price.js'], [PRICE_TEST]: CHANGED_TEST });
+    upload(repo);
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+    repo.label(APPROVED, 'owner');
+    await passes(repo);
+  });
+
+  test('a finished issue with a broken lock blocks every PR', async () => {
+    const edited = (body: string) => body.replace('Two cost 200', 'Two cost something');
+    const removed = (body: string) => body.slice(0, body.indexOf('<!-- provendone:contract'));
+    for (const change of [edited, removed]) {
+      const repo = await repoWithOldWork();
+      const locked = repo.oldBody(5);
+      repo.editOld(5, 'stranger', change);
+      for (const pull of [LINKED, { issues: [], labels: [{ name: 'no contract needed', by: 'owner' }] }]) {
+        push(repo, pull);
+        const { stderr } = await blocks(repo);
+        assert.match(stderr, /finished issue #5 was edited after it was locked/);
+        assert.equal(repo.ran(), '');
+      }
+      repo.changeOld(5, () => ({ labels: [{ name: 'retired', by: 'owner' }] }));
+      await passes(repo);
+      assert.ok(!repo.ran().includes('price.js'), repo.ran());
+
+      repo.changeOld(5, () => ({ labels: [] }));
+      repo.editOld(5, 'owner', () => untick('Lock this feature')(locked));
+      assert.match((await blocks(repo)).stderr, /finished issue #5/);
+      repo.editOld(5, 'stranger', tick('Lock this feature'));
+      assert.match((await blocks(repo)).stderr, /finished issue #5/);
+      repo.editOld(5, 'owner', untick('Lock this feature'));
+      repo.editOld(5, 'owner', tick('Lock this feature'));
+      await passes(repo);
+      assert.ok(repo.ran().includes('price.js'), repo.ran());
+    }
+
+    // Nobody with write access ever locked this one, so there is nothing to protect.
+    const never = await repoWithOldWork({ 'price.js': BROKEN_PRICE });
+    push(never);
+    never.changeOld(5, ({ edits }) => ({ edits: edits.slice(-1) }));
+    await passes(never);
+    never.editOld(5, 'stranger', tick('Lock this feature'));
+    await passes(never);
+  });
+
+  test('runs old proofs once and several at a time', async () => {
+    const log = join(mkdtempSync(join(tmpdir(), 'provendone-log-')), 'log.txt');
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const repo = await builtRepo([BALANCE]);
+    // Three proofs in each of two issues. Each notes when it starts and ends, where, and whether the new work is there.
+    const proof = (name: string) =>
+      command(`Proof ${name}`, `echo "start ${name} $(test -f balance.js && echo new || echo main) $PWD" >> '${log}'; sleep 1; echo "end ${name}" >> '${log}'`);
+    finishedIssue(repo, 5, names.slice(0, 3).map(proof));
+    finishedIssue(repo, 6, names.slice(3).map(proof));
+    push(repo);
+    await passes(repo);
+
+    const events = readFileSync(log, 'utf8').trim().split('\n').map((line) => line.split(' '));
+    const started = events.filter(([event]) => event === 'start');
+    assert.deepEqual(started.map(([, name]) => name).sort(), names);
+    assert.ok(started.every(([, , code]) => code === 'new'), 'never on main');
+    const running = new Map<string, string>();
+    let most = 0;
+    for (const [event, name = '', , folder = ''] of events) {
+      if (event === 'end') running.delete(name);
+      else {
+        assert.ok(![...running.values()].includes(folder), 'each has its own copy');
+        running.set(name, folder);
+      }
+      most = Math.max(most, running.size);
+    }
+    assert.ok(most > 1 && most <= 4, `${most} at a time`);
+    assert.equal(repo.git(['worktree', 'list']).split('\n').length, 2, 'the temporary copies are gone');
+  });
+
+  test('flags but never runs old marked commands', async () => {
+    const { item, runs } = countedItem('Uses a login', 'false');
+    const repo = await builtRepo([BALANCE], { ...FEATURE, [PRICE_TEST]: CHANGED_TEST }, OLD_FEATURE);
+    finishedIssue(repo, 5, [item]);
+    push(repo);
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+    repo.label(APPROVED, 'owner');
+    await passes(repo);
+    assert.equal((await repo.run(GATE, [], YES)).status, 0);
+    assert.equal(runs(), 0);
+  });
+
+  test('blocks when finished issues cannot be read', async () => {
+    const repo = await repoWithOldWork({ [PRICE_TEST]: CHANGED_TEST });
+    push(repo);
+    repo.label(APPROVED, 'owner');
+    // The list, the history of #5, the files of its PR, and when the latest commit arrived.
+    for (const call of ['issues(', 'number=5', 'pulls/105/files', '/activity']) {
+      repo.breakGitHub(call);
+      const { stderr } = await blocks(repo);
+      assert.match(stderr, /HTTP 502: made-up outage/, call);
+      assert.equal(repo.ran(), '');
+    }
   });
 });

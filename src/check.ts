@@ -8,6 +8,7 @@ import { readAccess, readHistory, readLogin, replaceDescription } from './github
 import { runLimited, runUnlimited, turnOffLimits, turnOnLimits, type Place } from './limits.js';
 import { readLockedTicket } from './lock.js';
 import type { Run } from './run.js';
+import { FOUR, sideBySide } from './side-by-side.js';
 
 export type ItemResult =
   | { type: 'proven' }
@@ -25,7 +26,7 @@ export type Person = { type: 'at a terminal'; ask: (request: Request) => Promise
 
 type Failed = { type: 'failed'; message: string };
 export type CheckResult =
-  | { type: 'all done'; items: CheckedItem[]; title: string; commit: string; workplace: Workplace }
+  | { type: 'all done'; items: CheckedItem[]; title: string; commits: Commits; workplace: Workplace }
   | { type: 'not done'; items: CheckedItem[] }
   | { type: 'not committed'; workplace: Workplace; files: string[] }
   | Failed;
@@ -51,7 +52,8 @@ export async function check(number: number, person: Person, cwd: string): Promis
   const main = await fetchDefaultBranch(cwd);
   if (!main.success) return failed(main.message);
 
-  const checked = await checkCommit(number, { ticket, doneItems }, { work: work.stdout, main: main.stdout }, person, cwd);
+  const commits = { work: work.stdout, main: main.stdout };
+  const checked = await checkCommit(number, { ticket, doneItems }, commits, person, cwd);
   if (checked.type === 'failed') return checked;
   const { items, ran } = checked;
 
@@ -68,10 +70,10 @@ export async function check(number: number, person: Person, cwd: string): Promis
     before = description;
   }
   if (!ticks.every((ticked) => ticked)) return { type: 'not done', items };
-  return { type: 'all done', items, title: ticket.title, commit: work.stdout, workplace };
+  return { type: 'all done', items, title: ticket.title, commits, workplace };
 }
 
-type Commits = { work: string; main: string };
+export type Commits = { work: string; main: string };
 /** `ran` holds what ran without limits this time, by the index of its item. */
 type Checked = { type: 'checked'; items: CheckedItem[]; ran: { index: number; saved: SavedResult }[] } | Failed;
 
@@ -161,15 +163,12 @@ async function askPerson(unlimited: { command: string; savedBy: string | null }[
 
 /** Runs the proofs in two temporary copies of the repo: one with the new work, one of the main branch with only its tests. */
 async function checkItems(plans: Plan[], commits: Commits, cwd: string): Promise<Checked> {
-  const folder = await realpath(await mkdtemp(join(tmpdir(), 'provendone-check-')));
-  const place = (name: string): Place => ({ folder: join(folder, name), repo: join(folder, name, 'repo') });
-  const work = place('work');
-  const main = place('main');
-  try {
-    for (const { repo } of [work, main]) await mkdir(repo, { recursive: true });
-    const limits = await turnOnLimits(work);
-    if (!limits.success) return failed(`Can't limit what proofs can do, so none were run: ${limits.message}`);
-    const ready = await prepare(work, main, commits, cwd);
+  return withLimits(cwd, async (addCopy) => {
+    const work = await addCopy(commits.work);
+    if (work.type === 'failed') return work;
+    const main = await addCopy(commits.main);
+    if (main.type === 'failed') return main;
+    const ready = await prepare(work.place, main.place, commits);
     if (ready.type === 'failed') return ready;
 
     const items: CheckedItem[] = [];
@@ -180,7 +179,7 @@ async function checkItems(plans: Plan[], commits: Commits, cwd: string): Promise
         items.push({ item, result: plan.result });
         continue;
       }
-      const proof = await prove(plan.command, plan.type === 'run with limits' ? runLimited : runUnlimited, work, main);
+      const proof = await prove(plan.command, plan.type === 'run with limits' ? runLimited : runUnlimited, work.place, main.place);
       if (proof.type === 'failed') return proof;
       items.push({ item, result: proof.result });
       if (plan.type === 'run without limits') {
@@ -188,9 +187,57 @@ async function checkItems(plans: Plan[], commits: Commits, cwd: string): Promise
       }
     }
     return { type: 'checked', items, ran };
+  });
+}
+
+/** A command proof of a finished issue. */
+export type OldProof = { issue: number; item: DoneItem; command: string };
+
+/** Runs the proofs of finished issues on the new work only, several at a time, and returns the ones that fail. */
+export async function runOldProofs(proofs: OldProof[], commit: string, cwd: string): Promise<{ type: 'ran'; broken: OldProof[] } | Failed> {
+  if (proofs.length === 0) return { type: 'ran', broken: [] };
+  return withLimits(cwd, async (addCopy) => {
+    // Proofs that run at the same time could disturb each other, so each slot has its own copy.
+    const copies: Place[] = [];
+    for (const _ of FOUR.slice(0, proofs.length)) {
+      const copy = await addCopy(commit);
+      if (copy.type === 'failed') return copy;
+      copies.push(copy.place);
+    }
+    const installs = await sideBySide(copies, FOUR, (place) => install(place, 'the new work'));
+    const notInstalled = installs.find((installed) => installed.type === 'failed');
+    if (notInstalled !== undefined) return notInstalled;
+
+    const runs = await sideBySide(proofs, copies, async (proof, place) => ({ proof, run: await runLimited(proof.command, place) }));
+    const broken: OldProof[] = [];
+    for (const { proof, run } of runs) {
+      if (!run.success) return failed(run.message);
+      if (run.code !== 0) broken.push(proof);
+    }
+    return { type: 'ran', broken };
+  });
+}
+
+type AddCopy = (commit: string) => Promise<{ type: 'copied'; place: Place } | Failed>;
+
+/** Turns on the limits, lets `work` make temporary copies of the repo to run proofs in, and cleans up afterwards. */
+async function withLimits<T>(cwd: string, work: (addCopy: AddCopy) => Promise<T>): Promise<T | Failed> {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'provendone-check-')));
+  const places: Place[] = [];
+  try {
+    const limits = await turnOnLimits({ folder, repo: folder });
+    if (!limits.success) return failed(`Can't limit what proofs can do, so none were run: ${limits.message}`);
+    return await work(async (commit) => {
+      const copy = join(folder, `copy-${places.length + 1}`);
+      const place = { folder: copy, repo: join(copy, 'repo') };
+      places.push(place);
+      await mkdir(copy);
+      const added = await gitWithoutHooks(['worktree', 'add', '--quiet', '--detach', place.repo, commit], cwd);
+      return added.success ? { type: 'copied', place } : failed(added.message);
+    });
   } finally {
     await turnOffLimits();
-    for (const { repo } of [work, main]) await gitWithoutHooks(['worktree', 'remove', '--force', repo], cwd);
+    for (const { repo } of places) await gitWithoutHooks(['worktree', 'remove', '--force', repo], cwd);
     await rm(folder, { recursive: true, force: true });
   }
 }
@@ -207,13 +254,10 @@ async function prove(command: string, runIn: (command: string, place: Place) => 
   return { type: 'ran', result: { type: without.code === 0 ? 'passes without the change' : 'proven' } };
 }
 
-const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[^/]*$/;
+export const TEST_FILE = /(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.[^/]*$/;
 
-async function prepare(work: Place, main: Place, commits: Commits, cwd: string): Promise<{ type: 'ready' } | Failed> {
-  for (const [{ repo }, commit] of [[work, commits.work], [main, commits.main]] as const) {
-    const added = await gitWithoutHooks(['worktree', 'add', '--quiet', '--detach', repo, commit], cwd);
-    if (!added.success) return failed(added.message);
-  }
+/** Adds the new tests to main, and installs the packages of both. */
+async function prepare(work: Place, main: Place, commits: Commits): Promise<{ type: 'ready' } | Failed> {
   // Three dots: what the work changed since it left main, not what main changed since.
   const changed = await gitWithoutHooks(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', `${commits.main}...${commits.work}`], work.repo);
   if (!changed.success) return failed(changed.message);
@@ -223,17 +267,17 @@ async function prepare(work: Place, main: Place, commits: Commits, cwd: string):
     if (!copied.success) return failed(copied.message);
   }
 
-  for (const place of [work, main]) {
-    const install = installCommand(place.repo);
-    if (install === null) continue;
-    const installed = await runLimited(install, place);
-    if (!installed.success) return failed(installed.message);
-    if (installed.code !== 0) {
-      const where = place === work ? 'the new work' : 'the main branch';
-      return failed(`Could not install the packages of ${where}, so no proof was run. ${install} said:\n${`${installed.stdout}\n${installed.stderr}`.trim()}`);
-    }
-  }
-  return { type: 'ready' };
+  const installed = await install(work, 'the new work');
+  return installed.type === 'failed' ? installed : install(main, 'the main branch');
+}
+
+async function install(place: Place, where: string): Promise<{ type: 'ready' } | Failed> {
+  const command = installCommand(place.repo);
+  if (command === null) return { type: 'ready' };
+  const installed = await runLimited(command, place);
+  if (!installed.success) return failed(installed.message);
+  if (installed.code === 0) return { type: 'ready' };
+  return failed(`Could not install the packages of ${where}, so no proof was run. ${command} said:\n${`${installed.stdout}\n${installed.stderr}`.trim()}`);
 }
 
 function installCommand(repo: string): string | null {

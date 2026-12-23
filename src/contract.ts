@@ -78,6 +78,11 @@ export function lockedBy(description: string, history: Edit[]): string | null {
   return null; // We never saw the box unticked, so we can't tell who ticked it.
 }
 
+/** Everyone who ever locked a version of this ticket, even if that lock was cancelled later. `history` is newest first. */
+export function everLockedBy(history: Edit[]): string[] {
+  return [...new Set(history.map((edit, index) => lockedBy(edit.description, history.slice(index))).filter((by) => by !== null))];
+}
+
 /**
  * Who ticked this "Done when" item for exactly this contract and commit, or null if nobody did. `history` is newest first.
  * The version before the tick must already show the commit, so changing the commit line by hand never makes a tick count.
