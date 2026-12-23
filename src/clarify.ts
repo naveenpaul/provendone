@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { askClaude } from './claude.js';
 import { Contract, stage, withContract, withDecisions, withoutLock, type Ticket } from './contract.js';
-import { readIssue, replaceDescription } from './github.js';
-import { checkLock } from './lock.js';
+import { readIssue, replaceTicket } from './github.js';
+import { deletedText, readLock, type Shows } from './lock.js';
 
 const text = z.string().trim().min(1);
 const Decisions = z.strictObject({
@@ -15,7 +15,7 @@ export type ClarifyResult =
   | { type: 'contract written' }
   | { type: 'waiting for lock' }
   | { type: 'lock cancelled' }
-  | { type: 'locked'; by: string }
+  | { type: 'locked'; by: string; shows: Shows }
   | { type: 'failed'; message: string };
 
 /** Moves a ticket one step closer to a locked contract. Safe to run again at any time. */
@@ -24,9 +24,14 @@ export async function clarify(number: number, cwd: string): Promise<ClarifyResul
   if (!issue.success) return { type: 'failed', message: issue.message };
   const { ticket } = issue;
   const save = async (description: string, result: ClarifyResult): Promise<ClarifyResult> => {
-    const saved = await replaceDescription(number, ticket, description, cwd);
+    const saved = await replaceTicket(number, ticket, { ...ticket, description }, cwd);
     return saved.success ? result : { type: 'failed', message: saved.message };
   };
+
+  // First, because the issue can show anything while it is still locked.
+  const lock = await readLock(number, ticket, cwd);
+  if (lock.type === 'failed') return lock;
+  if (lock.type === 'locked') return { type: 'locked', by: lock.by, shows: lock.shows };
 
   const now = stage(ticket);
   switch (now.type) {
@@ -36,10 +41,9 @@ export async function clarify(number: number, cwd: string): Promise<ClarifyResul
       return { type: 'failed', message: `The contract in issue #${number} needs fixing. ${now.message}` };
     case 'unlocked':
       return { type: 'waiting for lock' };
-    case 'ticked': {
-      const lock = await checkLock(number, ticket, cwd);
-      return lock.type === 'lock cancelled' ? save(withoutLock(ticket.description), lock) : lock;
-    }
+    case 'ticked':
+      if (lock.type === 'locked text deleted') return { type: 'failed', message: deletedText(number, 'open') };
+      return save(withoutLock(ticket.description), { type: 'lock cancelled' });
     case 'needs contract': {
       const open = await askClaude({ prompt: decisionsPrompt(ticket), schema: Decisions, cwd });
       if (!open.success) return { type: 'failed', message: open.message };

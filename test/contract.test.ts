@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Contract, lockedBy, stage, withContract, withoutLock, type Edit } from '../src/contract.js';
+import { Contract, itemTickedBy, stage, withContract, withoutLock, withProgress } from '../src/contract.js';
+import { findLock } from '../src/history.js';
 
 const contract: Contract = {
   requirements: [
@@ -49,20 +50,71 @@ test('a hand-edited item without a proof is reported', () => {
   assert.match(broken.message, /Easy to read on a phone/);
 });
 
+/** Finds the lock after these edits, oldest first. Null is a deleted version. Only asha and ravi can write. */
+const lockAfter = (...edits: [editor: string | null, description: string | null][]) =>
+  findLock(title, edits.map(([editor, description], index) => ({ type: 'text', at: String(index), editor, description })), [], new Set(['asha', 'ravi']));
+const paying = (body: string) => body.replace('- [ ] Paying', '- [x] Paying');
+const cheaper = (body: string) => body.replace('shows 6000', 'shows 0');
+
 test('a lock only counts for the exact text that was ticked', () => {
-  const before: Edit = { editor: 'tool', description: unlocked };
-  const lock: Edit = { editor: 'asha', description: locked };
-  assert.equal(lockedBy(locked, [lock, before]), 'asha');
+  const lock = lockAfter(['ravi', unlocked], ['asha', locked]);
+  assert.ok(lock.type === 'locked');
+  assert.equal(lock.by, 'asha');
+  assert.equal(lock.ticket.description, locked);
 
   // Ticking off a finished item later doesn't change what was agreed, or who agreed.
-  const progress = locked.replace('- [ ] Paying', '- [x] Paying');
-  assert.equal(lockedBy(progress, [{ editor: 'tool', description: progress }, lock, before]), 'asha');
+  const progress = lockAfter(['ravi', unlocked], ['asha', locked], ['ravi', paying(locked)]);
+  assert.ok(progress.type === 'locked');
+  assert.equal(progress.by, 'asha');
+  assert.equal(progress.ticket.description, paying(locked));
 
   // Changing the contract cancels the lock, even if the box stays ticked or the change is later undone.
-  const changed: Edit = { editor: 'asha', description: locked.replace('shows 6000', 'shows 0') };
-  assert.equal(lockedBy(changed.description, [changed, lock, before]), null);
-  assert.equal(lockedBy(locked, [lock, changed, lock, before]), null);
-  // Text that isn't in the history was never agreed, and a history cut short can't show who ticked it.
-  assert.equal(lockedBy(changed.description, [lock, before]), null);
-  assert.equal(lockedBy(locked, [lock]), null);
+  assert.equal(lockAfter(['ravi', unlocked], ['asha', locked], ['asha', cheaper(locked)]).type, 'lock cancelled');
+  assert.equal(lockAfter(['ravi', unlocked], ['asha', locked], ['asha', cheaper(locked)], ['asha', locked]).type, 'lock cancelled');
+  // A history cut short can't show who ticked it.
+  assert.equal(lockAfter(['asha', locked]).type, 'never locked');
+});
+
+test('only people with write access can affect a lock', () => {
+  const start: [string, string][] = [['ravi', unlocked], ['asha', locked]];
+  for (const outsider of ['eve', null]) {
+    const lock = lockAfter(...start, [outsider, cheaper(unlocked)], [outsider, cheaper(locked)], [outsider, null]);
+    assert.ok(lock.type === 'locked');
+    assert.equal(lock.ticket.description, locked);
+  }
+  assert.equal(lockAfter(['ravi', unlocked], ['eve', locked], ['asha', paying(locked)]).type, 'never locked');
+  // Putting the text back is not a new lock.
+  const back = lockAfter(...start, ['eve', cheaper(unlocked)], ['ravi', locked]);
+  assert.ok(back.type === 'locked');
+  assert.equal(back.by, 'asha');
+});
+
+test('a deleted version is never guessed', () => {
+  const deleted = 'locked text deleted';
+  assert.equal(lockAfter(['ravi', unlocked], ['asha', null], ['eve', cheaper(locked)]).type, deleted);
+  assert.equal(lockAfter(['ravi', unlocked], ['asha', null], ['asha', paying(locked)]).type, deleted);
+  // It could have changed the text, or an outsider could have ticked the lock in it.
+  assert.equal(lockAfter(['ravi', unlocked], ['asha', locked], ['asha', null], ['asha', locked]).type, deleted);
+  assert.equal(lockAfter(['ravi', unlocked], ['eve', null], ['asha', locked]).type, deleted);
+  // A new lock always helps. A version from before there was a contract doesn't matter.
+  assert.equal(lockAfter(['ravi', unlocked], ['asha', null], ['asha', unlocked], ['asha', locked]).type, 'locked');
+  assert.equal(lockAfter(['ravi', 'Show it.'], ['asha', null], ['ravi', 'Show the balance.']).type, 'never locked');
+});
+
+test('locking again never gives an outsider tick to the person who locks', () => {
+  const commit = 'a'.repeat(40);
+  const phone = (body: string) => body.replace('- [ ] Easy', '- [x] Easy');
+  const shown = withProgress(locked, [false, false], commit);
+  const asEve = phone(withoutLock(shown));
+  const again = phone(shown);
+  const tickedBy = (...edits: [string, string][]) => {
+    const lock = lockAfter(['ravi', unlocked], ['asha', locked], ['asha', shown], ...edits);
+    assert.ok(lock.type === 'locked');
+    return itemTickedBy(lock.ticket.description, lock.counted, 1, commit);
+  };
+  assert.equal(tickedBy(['ravi', again]), 'ravi');
+  assert.equal(tickedBy(['ravi', again], ['eve', withoutLock(shown)], ['asha', shown]), 'ravi');
+  assert.equal(tickedBy(['ravi', again], ['eve', asEve], ['asha', again]), 'ravi');
+  assert.equal(tickedBy(['eve', asEve], ['asha', again]), null);
+  assert.equal(tickedBy(['eve', again], ['asha', asEve], ['asha', again]), null);
 });

@@ -1,9 +1,8 @@
 import { checkCommit, isDone, runOldProofs, type CheckedItem, type OldProof } from './check.js';
-import type { DoneItem, Ticket } from './contract.js';
 import { readOldWork, type ChangedTest } from './finished.js';
 import { fetchDefaultBranch, fetchPrCommit } from './git.js';
 import { findTrustedLabel, readPr, readPushedAt, type Label, type LinkedIssue, type Source } from './github.js';
-import { readLockedTicket } from './lock.js';
+import { describeDifference, readLockedTicket, type Locked, type Tell } from './lock.js';
 
 export const NO_CONTRACT = 'no contract needed';
 export const APPROVED = 'test changes approved';
@@ -21,11 +20,11 @@ export type GateResult =
 type Failed = { type: 'failed'; message: string };
 
 /** Decides whether a PR may be merged. It only reads from GitHub, needs no build folder, and never runs anything without limits. */
-export async function gate(number: number, cwd: string): Promise<GateResult> {
+export async function gate(number: number, tell: Tell, cwd: string): Promise<GateResult> {
   const pr = await readPr(number, cwd);
   if (!pr.success) return failed(pr.message);
 
-  const contract = await readContract(pr.labels, pr.issues, cwd);
+  const contract = await readContract(pr.labels, pr.issues, tell, cwd);
   if (contract.type === 'failed' || contract.type === 'not one issue') return contract;
 
   const work = await fetchPrCommit(number, cwd);
@@ -35,7 +34,7 @@ export async function gate(number: number, cwd: string): Promise<GateResult> {
   const commits = { work: work.stdout, main: main.stdout };
 
   // Everything about finished issues is read before any proof runs.
-  const old = await readOldWork(commits, cwd);
+  const old = await readOldWork(commits, tell, cwd);
   if (old.type === 'failed') return old;
   const oldTests = await readApproval(old.changed, pr.labels, pr.source, commits.work, cwd);
   if (oldTests.type === 'failed') return oldTests;
@@ -43,7 +42,7 @@ export async function gate(number: number, cwd: string): Promise<GateResult> {
   let own: OwnWork;
   if (contract.type === 'no contract needed') own = contract;
   else {
-    const checked = await checkCommit(contract.issue, contract, commits, { type: 'nobody' }, cwd);
+    const checked = await checkCommit(contract, commits, { type: 'nobody' }, cwd);
     if (checked.type === 'failed') return checked;
     const { items } = checked;
     own = { type: items.every(({ result }) => isDone(result)) ? 'all done' : 'not done', issue: contract.issue, items };
@@ -57,12 +56,12 @@ export async function gate(number: number, cwd: string): Promise<GateResult> {
 
 type ContractToMeet =
   | { type: 'no contract needed'; by: string }
-  | { type: 'locked'; issue: number; ticket: Ticket; doneItems: DoneItem[] }
+  | (Locked & { issue: number })
   | { type: 'not one issue'; issues: LinkedIssue[] }
   | Failed;
 
 /** The contract this PR must meet, unless a person excused it from having one. */
-async function readContract(labels: Label[], issues: LinkedIssue[], cwd: string): Promise<ContractToMeet> {
+async function readContract(labels: Label[], issues: LinkedIssue[], tell: Tell, cwd: string): Promise<ContractToMeet> {
   const excused = await findTrustedLabel(labels, NO_CONTRACT, cwd);
   if (!excused.success) return failed(excused.message);
   if (excused.added !== null) return { type: 'no contract needed', by: excused.added.by };
@@ -70,7 +69,9 @@ async function readContract(labels: Label[], issues: LinkedIssue[], cwd: string)
   const [issue, ...others] = issues;
   if (issue === undefined || others.length > 0 || !issue.inThisRepo) return { type: 'not one issue', issues };
   const locked = await readLockedTicket(issue.number, cwd);
-  return locked.type === 'failed' ? locked : { ...locked, issue: issue.number };
+  if (locked.type === 'failed') return locked;
+  if (locked.shows.type === 'something else') tell(describeDifference(issue.number, locked.shows));
+  return { ...locked, issue: issue.number };
 }
 
 /** An approval only counts if the label was added after the PR's latest commit reached GitHub. */

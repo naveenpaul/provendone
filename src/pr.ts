@@ -3,6 +3,7 @@ import { readOldWork, type ChangedTest } from './finished.js';
 import { APPROVED } from './gate.js';
 import { gitWithoutHooks } from './git.js';
 import { createPr, findOpenPr, readDefaultBranch, replacePrBody } from './github.js';
+import type { Tell } from './lock.js';
 
 export type PrResult =
   | { type: 'opened' | 'updated'; url: string; changed: ChangedTest[] }
@@ -11,14 +12,14 @@ export type PrResult =
   | Extract<CheckResult, { type: 'not committed' | 'failed' }>;
 
 /** Proves everything again, also for finished issues. Then uploads exactly the commit that was checked and opens its PR, or updates the open one. */
-export async function pr(number: number, person: Person, cwd: string): Promise<PrResult> {
-  const checked = await check(number, person, cwd);
+export async function pr(number: number, person: Person, tell: Tell, cwd: string): Promise<PrResult> {
+  const checked = await check(number, person, tell, cwd);
   if (checked.type === 'not done') return { type: 'not done', missing: checked.items.filter(({ result }) => !isDone(result)) };
   if (checked.type !== 'all done') return checked;
   const { title, commits, items } = checked;
   const { branch } = checked.workplace;
 
-  const old = await readOldWork(commits, cwd);
+  const old = await readOldWork(commits, tell, cwd);
   if (old.type === 'failed') return old;
   const { changed } = old;
   const ran = await runOldProofs(old.proofs, commits.work, cwd);

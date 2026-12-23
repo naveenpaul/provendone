@@ -25,6 +25,10 @@ export const YES: Typing = { terminal: true, text: 'yes\n' };
 /** Someone at a terminal who doesn't answer. */
 export const SILENT: Typing = { terminal: true, text: '' };
 
+/** Text that nobody agreed to. */
+export const CHEAPER = (body: string) => body.replace('leaves 6000', 'leaves 0').replace('=== 6000', '=== 0');
+export const DIFFERENT = 'Issue #7 shows something different from its locked text';
+
 /** A marked item that notes each run in a file outside the repo. By default it is proven by FEATURE. */
 export function countedItem(text: string, test = 'test -f balance.js') {
   const log = join(mkdtempSync(join(tmpdir(), 'provendone-runs-')), 'runs.txt');
@@ -99,7 +103,8 @@ export const PRICE = command('Two cost 200', `node -e "process.exit(require('./p
 export function finishedIssue(repo: ReturnType<typeof fakeRepo>, number = 5, doneItems = [PRICE], files = Object.keys(OLD_FEATURE)) {
   const title = `Old feature ${number}`;
   const body = withContract({ title, description: 'An old feature.' }, { requirements: [{ text: 'It works.', source: 'human' }], outOfScope: [], doneItems });
-  repo.setOld(number, { title, edits: [{ editor: 'owner', body }], state: 'CLOSED', stateReason: 'COMPLETED', closedBy: 'merged PR', labels: [], files });
+  repo.setOld(number, { title, edits: [], renames: [], state: 'CLOSED', stateReason: 'COMPLETED', closedBy: 'merged PR', labels: [], files });
+  repo.editOld(number, 'owner', () => body);
   repo.editOld(number, 'owner', tick('Lock this feature'));
 }
 
