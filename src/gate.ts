@@ -11,7 +11,7 @@ export type GateResult =
   | { type: 'all done' | 'not done'; issue: number; commit: string; items: CheckedItem[] }
   | { type: 'failed'; message: string };
 
-/** Decides whether a PR may be merged. It only reads from GitHub, and needs no build folder. */
+/** Decides whether a PR may be merged. It only reads from GitHub, needs no build folder, and never runs anything without limits. */
 export async function gate(number: number, cwd: string): Promise<GateResult> {
   const pr = await readPr(number, cwd);
   if (!pr.success) return failed(pr.message);
@@ -32,7 +32,7 @@ export async function gate(number: number, cwd: string): Promise<GateResult> {
   if (!work.success) return failed(work.message);
   const main = await fetchDefaultBranch(cwd);
   if (!main.success) return failed(main.message);
-  const checked = await checkCommit(issue.number, locked, { work: work.stdout, main: main.stdout }, cwd);
+  const checked = await checkCommit(issue.number, locked, { work: work.stdout, main: main.stdout }, { type: 'nobody' }, cwd);
   if (checked.type === 'failed') return checked;
   const { items } = checked;
   const type = items.every(({ result }) => isDone(result)) ? 'all done' : 'not done';

@@ -21,6 +21,9 @@ export function limitedEnv(caches: string): NodeJS.ProcessEnv {
   };
 }
 
+/** Read before `runLimited` changes it. */
+const OWN_ENV = { ...process.env };
+
 /** A temporary folder that commands may change, with a copy of the repo inside. */
 export type Place = { folder: string; repo: string };
 
@@ -62,6 +65,11 @@ export async function runLimited(command: string, { folder, repo }: Place): Prom
   const done = await run('/bin/sh', ['-c', limited], '', repo, limitedEnv(folder));
   SandboxManager.cleanupAfterCommand();
   return done;
+}
+
+/** Runs a shell command in the copy of the repo with the person's full access. Only after they said yes to this command. */
+export function runUnlimited(command: string, { repo }: Place): Promise<Run> {
+  return run('/bin/sh', ['-c', command], '', repo, OWN_ENV);
 }
 
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));

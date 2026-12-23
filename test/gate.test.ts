@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { BALANCE, builtRepo, command, PHONE, shown, tick, untick } from './built-repo.js';
+import { BALANCE, builtRepo, changeAndLock, command, countedItem, NOT_RUN, PHONE, shown, tick, untick, YES } from './built-repo.js';
 import type { Pull } from './fake.js';
 
 const GATE = ['gate', '3'];
@@ -141,5 +141,53 @@ describe('gate', { concurrency: 4 }, () => {
       assert.match(stderr, /HTTP 502: made-up outage/, call);
       assert.equal(repo.ran(), '');
     }
+  });
+
+  test('accepts a saved pass without running the marked command', async () => {
+    const { item, runs } = countedItem('Uses a login');
+    const repo = await builtRepo([BALANCE, item]);
+    assert.equal((await repo.run(['check', '7'], [], YES)).status, 0);
+    assert.equal(runs(), 2);
+    push(repo);
+    const { stdout } = await passes(repo);
+    assert.ok(stdout.includes(shown(item, 'proven')), stdout);
+    assert.equal(runs(), 2);
+  });
+
+  test('blocks when no saved pass counts', async () => {
+    const rejects = async (repo: Repo, { item, runs }: ReturnType<typeof countedItem>, why: string) => {
+      push(repo);
+      const before = runs();
+      const run = await repo.run(GATE, [], YES); // Even with someone there, it never asks or runs it.
+      assert.equal(run.status, 1, why);
+      assert.ok(run.stdout.includes(`${item.text}\n`) && run.stdout.includes(NOT_RUN), `${why}: ${run.stdout}`);
+      assert.equal(runs(), before, why);
+    };
+    const check = (repo: Repo) => repo.run(['check', '7'], [], YES);
+
+    const good = countedItem('Uses a login');
+    const repo = await builtRepo([good.item]);
+    await rejects(repo, good, 'missing');
+    repo.signIn('stranger');
+    assert.equal((await check(repo)).status, 0);
+    assert.match(repo.body(), /Saved result: proven/);
+    await rejects(repo, good, 'saved without write access');
+    repo.signIn('owner');
+    assert.equal((await check(repo)).status, 0);
+    push(repo);
+    await passes(repo);
+    repo.newerCommit();
+    await rejects(repo, good, 'an older commit');
+    assert.equal((await check(repo)).status, 0);
+    changeAndLock(repo, '; test -f balance.js`', '; test -s balance.js`');
+    assert.match(repo.body(), /test -s balance\.js/);
+    assert.ok(repo.body().includes(`Saved result: proven on commit ${repo.git(['rev-parse', 'HEAD'], repo.workplace)}`));
+    await rejects(repo, good, 'another command');
+
+    const bad = countedItem('Uses a login', 'test -f missing.js');
+    const failing = await builtRepo([bad.item]);
+    assert.equal((await check(failing)).status, 1);
+    assert.match(failing.body(), /Saved result: failed/);
+    await rejects(failing, bad, 'a failure');
   });
 });

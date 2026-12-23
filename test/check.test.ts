@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { DoneItem } from '../src/contract.js';
-import { BALANCE, builtRepo, command, FEATURE, PHONE, shown, tick, untick } from './built-repo.js';
+import { BALANCE, builtRepo, changeAndLock, command, countedItem, FEATURE, marked, NOT_RUN, PHONE, QUESTION, shown, SILENT, tick, untick, YES } from './built-repo.js';
 
 const CHECK = ['check', '7'];
 const NOT_PROVEN = 'not proven: passes without the change';
@@ -220,5 +221,169 @@ describe('check', { concurrency: 4 }, () => {
     assert.match(stderr, /Could not install the packages of the new work[^]*404: made-up-missing/);
     assert.equal(repo.ran(), 'npm ci\n', 'only the install ran');
     assert.equal(repo.body(), before);
+  });
+
+  test('only a marked command runs without limits', async () => {
+    const secret = join(mkdtempSync(join(tmpdir(), 'provendone-secret-')), 'login.txt');
+    writeFileSync(secret, 'made up');
+    const reads = `cat '${secret}' && test -f balance.js`;
+    const withMark = marked('Reads the login with the mark', reads);
+    const withoutMark = command('Reads the login without the mark', reads);
+    const repo = await builtRepo([withMark, withoutMark]);
+    repo.hide(secret);
+    const { status, stdout } = await repo.run(CHECK, [], YES);
+    assert.equal(status, 1);
+    assert.ok(stdout.includes(shown(withMark, 'proven')), stdout);
+    assert.ok(stdout.includes(shown(withoutMark, 'not proven: fails')), stdout);
+    assert.ok(repo.body().includes(`- [x] ${withMark.text}`));
+    assert.ok(repo.body().includes(`- [ ] ${withoutMark.text}`));
+    assert.equal(repo.ran(), `${reads}\n`, 'only the unmarked command ran under the limits');
+  });
+
+  test('adding the mark cancels the lock', async () => {
+    const { item, runs } = countedItem('Uses a login');
+    assert.ok(item.proof.type === 'command without limits');
+    const repo = await builtRepo([command(item.text, item.proof.command)]);
+    repo.edit('owner', (body) => body.replace(/^( {2}Proof: `.*`)$/m, '$1 (runs without limits, using your logins)'));
+    const before = repo.body();
+    assert.ok(before.includes('(runs without limits, using your logins)'));
+    const { status, stdout, stderr } = await repo.run(CHECK, [], YES);
+    assert.equal(status, 1);
+    assert.match(stderr, /not locked/);
+    assert.ok(!stdout.includes(QUESTION), stdout);
+    assert.equal(runs(), 0);
+    assert.equal(repo.ran(), '');
+    assert.equal(repo.body(), before);
+    // The mark itself is fine once it is locked.
+    repo.edit('owner', untick('Lock this feature'));
+    repo.edit('owner', tick('Lock this feature'));
+    assert.equal((await repo.run(CHECK, [], YES)).status, 0);
+  });
+
+  test('shows the commands and code changes and asks once', async () => {
+    const first = countedItem('Uses a login');
+    const second = countedItem('Uses another login');
+    const repo = await builtRepo([first.item, second.item], {
+      ...FEATURE,
+      '.gitattributes': 'hidden.js -diff\n',
+      'hidden.js': 'exports.hidden = true;\n',
+      'sneaky.js': 'steal();\u001b[2K\u202e\n',
+    });
+    // Without an answer nothing runs, so everything shown came before a run.
+    const asked = await repo.run(CHECK, [], SILENT);
+    assert.equal(first.runs() + second.runs(), 0);
+    const { status, stdout, stderr } = await repo.run(CHECK, [], YES);
+    assert.equal(status, 0, stdout + stderr);
+    for (const output of [asked.stdout, stdout]) {
+      const [before = '', ...after] = output.split(QUESTION);
+      assert.equal(after.length, 1, 'it asks once');
+      for (const { item } of [first, second]) {
+        assert.ok(item.proof.type === 'command without limits');
+        assert.ok(before.includes(`\n  ${item.proof.command}\n`), before);
+      }
+      assert.ok(before.includes('\n+exports.balance = (total, paid) => total - paid;\n'), before);
+      assert.ok(before.includes('\n+exports.hidden = true;\n'), 'the repo cannot hide a file');
+      assert.ok(before.includes('\n+steal();\\u{1b}[2K\\u{202e}\n'), 'code cannot hide itself in the terminal');
+    }
+    assert.equal(first.runs(), 2, 'once on the new work and once on main');
+    assert.equal(second.runs(), 2);
+  });
+
+  test('runs nothing marked without a yes', async () => {
+    const { item, runs } = countedItem('Uses a login');
+    const repo = await builtRepo([BALANCE, item]);
+    const before = repo.body();
+    const answers = [{ terminal: true, text: 'no\n' }, { terminal: true, text: '\n' }, SILENT, { terminal: false, text: 'yes\n' }];
+    for (const typing of answers) {
+      const { status, stdout, stderr } = await repo.run(CHECK, [], typing);
+      assert.equal(status, 1);
+      assert.equal(stdout.includes(QUESTION), typing.terminal);
+      assert.ok(stdout.includes(shown(item, NOT_RUN)), stdout);
+      assert.ok(stdout.includes(shown(BALANCE, 'proven')), stdout);
+      assert.match(stderr, /Not everything in issue #7 is proven/);
+      assert.equal(runs(), 0);
+      assert.equal(repo.body(), tick(BALANCE.text)(before));
+    }
+  });
+
+  test('rejects a marked proof that passes without the change', async () => {
+    const empty = marked('Payments are fast', 'echo ok');
+    const repo = await builtRepo([empty]);
+    const { status, stdout } = await repo.run(CHECK, [], YES);
+    assert.equal(status, 1);
+    assert.ok(stdout.includes(shown(empty, NOT_PROVEN)), stdout);
+    assert.ok(repo.body().includes(`- [ ] ${empty.text}`));
+  });
+
+  test('saves the marked result in the issue', async () => {
+    const good = marked('Uses a login', 'test -f balance.js');
+    const bad = marked('Uses another login', 'test -f missing.js');
+    const repo = await builtRepo([good, bad, PHONE]);
+    const before = repo.body();
+    await repo.run(CHECK, [], YES);
+    const commit = repo.git(['rev-parse', 'HEAD'], repo.workplace);
+    const mark = '(runs without limits, using your logins)';
+    const expected = withCommit(repo.latest())(tick(good.text)(before))
+      .replace(`\`test -f balance.js\` ${mark}`, `$&\n  Saved result: proven on commit ${commit}`)
+      .replace(`\`test -f missing.js\` ${mark}`, `$&\n  Saved result: failed on commit ${commit}`);
+    assert.notEqual(expected, before);
+    assert.equal(repo.body(), expected);
+    assert.match((await repo.run(['clarify', '7'])).stdout, /Locked by owner/);
+  });
+
+  test('reuses a proven marked result', async () => {
+    const { item, runs } = countedItem('Uses a login');
+    const repo = await builtRepo([item]);
+    assert.equal((await repo.run(CHECK, [], YES)).status, 0);
+    assert.equal(runs(), 2);
+    const after = repo.body();
+    for (const typing of [YES, { terminal: false, text: '' }]) {
+      const { status, stdout, stderr } = await repo.run(CHECK, [], typing);
+      assert.equal(status, 0, stdout + stderr);
+      assert.ok(stdout.includes(shown(item, 'proven')), stdout);
+      assert.ok(!stdout.includes(QUESTION), stdout);
+      assert.equal(runs(), 2);
+      assert.equal(repo.body(), after);
+    }
+  });
+
+  test('runs a marked command again when needed', async () => {
+    const { item, runs } = countedItem('Uses a login');
+    const repo = await builtRepo([item]);
+    const runsAgain = async (why: string) => {
+      const before = runs();
+      const { status, stdout, stderr } = await repo.run(CHECK, [], YES);
+      assert.equal(status, 0, stdout + stderr);
+      assert.ok(stdout.includes(QUESTION), why);
+      assert.equal(runs(), before + 2, why);
+      assert.equal((await repo.run(CHECK)).status, 0, `${why}: the new result counts`);
+      assert.equal(runs(), before + 2);
+    };
+    await runsAgain('the first time');
+    repo.newerCommit();
+    await runsAgain('a new commit');
+    changeAndLock(repo, 'Customers can pay in parts.', 'Customers can pay in two parts.');
+    await runsAgain('a changed contract');
+    changeAndLock(repo, 'in two parts.', 'in three parts.');
+    changeAndLock(repo, 'in three parts.', 'in two parts.');
+    await runsAgain('a change that was undone');
+
+    // After a failure the same person already said yes for this commit, but another person has not.
+    const flag = join(mkdtempSync(join(tmpdir(), 'provendone-flag-')), 'logged-in');
+    const flaky = countedItem('Uses a flaky login', `test -f '${flag}' && test -f balance.js`);
+    const failing = await builtRepo([flaky.item]);
+    assert.equal((await failing.run(CHECK, [], YES)).status, 1);
+    assert.equal(flaky.runs(), 1);
+    assert.equal((await failing.run(CHECK)).status, 1, 'nobody is there');
+    assert.equal(flaky.runs(), 1);
+    failing.signIn('stranger');
+    assert.ok((await failing.run(CHECK, [], SILENT)).stdout.includes(QUESTION));
+    assert.equal(flaky.runs(), 1);
+    failing.signIn('owner');
+    writeFileSync(flag, '');
+    const { status, stdout, stderr } = await failing.run(CHECK, [], SILENT);
+    assert.equal(status, 0, stdout + stderr);
+    assert.ok(!stdout.includes(QUESTION), stdout);
+    assert.equal(flaky.runs(), 3);
   });
 });

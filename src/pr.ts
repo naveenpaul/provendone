@@ -1,4 +1,4 @@
-import { check, describe, isDone, type CheckedItem, type CheckResult } from './check.js';
+import { check, describe, isDone, type CheckedItem, type CheckResult, type Person } from './check.js';
 import { gitWithoutHooks } from './git.js';
 import { createPr, findOpenPr, readDefaultBranch } from './github.js';
 
@@ -9,8 +9,8 @@ export type PrResult =
   | Extract<CheckResult, { type: 'not committed' | 'failed' }>;
 
 /** Proves everything again, then uploads exactly the commit that was checked and opens its PR, or updates the open one. */
-export async function pr(number: number, cwd: string): Promise<PrResult> {
-  const checked = await check(number, cwd);
+export async function pr(number: number, person: Person, cwd: string): Promise<PrResult> {
+  const checked = await check(number, person, cwd);
   if (checked.type === 'not done') return { type: 'not done', missing: checked.items.filter(({ result }) => !isDone(result)) };
   if (checked.type !== 'all done') return checked;
   const { title, commit, items } = checked;
@@ -34,7 +34,7 @@ export async function pr(number: number, cwd: string): Promise<PrResult> {
 
 function prBody(number: number, items: CheckedItem[]): string {
   const done = items.map(({ item: { text, proof }, result }) => {
-    const how = proof.type === 'command' ? `\`${proof.command}\`` : `a person checks: ${proof.steps}`;
+    const how = proof.type === 'human' ? `a person checks: ${proof.steps}` : `\`${proof.command}\``;
     return `- ${text}\n  Proof: ${how}\n  Result: ${describe(result)}`;
   });
   return `Closes #${number}\n\n## Done\n\n${done.join('\n')}\n`;

@@ -61,6 +61,12 @@ export async function readAccess(login: string, cwd: string): Promise<AccessResu
   return { success: false, message: `Could not check what access ${login} has: ${permission.message}` };
 }
 
+/** The GitHub account `gh` is logged in to. */
+export async function readLogin(cwd: string): Promise<GhResult> {
+  const login = await gh(['api', 'user', '--jq', '.login'], cwd);
+  return login.success ? { success: true, stdout: login.stdout.trim() } : { success: false, message: `Could not read your GitHub account: ${login.message}` };
+}
+
 export function readDefaultBranch(cwd: string): Promise<GhResult> {
   return gh(['repo', 'view', '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name'], cwd);
 }

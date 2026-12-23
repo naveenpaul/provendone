@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { BALANCE, builtRepo, command, PHONE, shown, tick, TITLE, untick } from './built-repo.js';
+import { BALANCE, builtRepo, command, countedItem, NOT_RUN, PHONE, QUESTION, shown, tick, TITLE, untick, YES } from './built-repo.js';
 
 const PR = ['pr', '7'];
 const BRANCH = 'provendone/issue-7';
@@ -123,5 +123,23 @@ describe('pr', { concurrency: 4 }, () => {
     assert.equal(uploadedWork(repo), head(repo));
     assert.deepEqual(repo.prs(), first);
     assert.ok(stdout.includes(first[0]?.url ?? 'no PR'), stdout);
+  });
+
+  test('uses saved marked results before opening a PR', async () => {
+    const { item, runs } = countedItem('Uses a login');
+    const repo = await builtRepo([EXISTS, item]);
+    const { stdout: missing } = await stops(repo); // No saved pass, and nobody to say yes.
+    assert.ok(missing.includes(shown(item, NOT_RUN)), missing);
+    assert.ok(!missing.includes(EXISTS.text), missing);
+    assert.equal(runs(), 0);
+
+    assert.equal((await repo.run(['check', '7'], [], YES)).status, 0);
+    assert.equal(runs(), 2);
+    const { status, stdout, stderr } = await repo.run(PR, [], YES);
+    assert.equal(status, 0, stdout + stderr);
+    assert.ok(!stdout.includes(QUESTION), stdout);
+    assert.equal(runs(), 2);
+    assert.equal(repo.prs().length, 1);
+    assert.equal(uploadedWork(repo), head(repo));
   });
 });
