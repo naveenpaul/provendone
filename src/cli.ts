@@ -6,7 +6,7 @@ import { Contract, contractId, type Ticket } from './contract.js';
 import { readIssue } from './github.js';
 
 const USAGE = `Usage:
-  provendone clarify <issue number>            Post the open questions on the issue
+  provendone clarify <issue number>            Add what must be decided to the issue
   provendone draft <issue number | ticket.md>  Print a contract. In a file, the first line is the title`;
 
 const [command, source = ''] = process.argv.slice(2);
@@ -15,14 +15,14 @@ const isIssue = /^\d+$/.test(source);
 if (command === 'clarify' && isIssue) {
   const result = await clarify(Number(source), process.cwd());
   switch (result.type) {
-    case 'asked':
-      console.log(`Questions posted: ${result.url}`);
+    case 'added':
+      console.log(`Added to issue #${source}, to decide: ${result.count}`);
       break;
     case 'waiting':
-      console.log('Waiting for a reply to the last questions.');
+      console.log(`Waiting on issue #${source}, still to decide: ${result.count}`);
       break;
-    case 'nothing to ask':
-      console.log('Nothing important is open.');
+    case 'nothing to decide':
+      console.log('Nothing important is left to decide.');
       break;
     case 'failed':
       fail(result.message);
