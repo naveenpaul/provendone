@@ -36,6 +36,21 @@ cd /path/to/your/repo && node /path/to/provendone/dist/src/cli.js clarify 12
 
 This repo's [workflow](.github/workflows/provendone.yml) runs `provendone gate` on every PR. It starts working once it is on the main branch, and always uses the main branch's code, so a PR can't change its own check.
 
+In a public repo, GitHub blocks this kind of check, `pull_request_target`, until an admin allows it. This allows it for our workflow file only. Run it inside the repo:
+
+```sh
+gh api -X POST 'repos/{owner}/{repo}/actions/policies' -H 'X-GitHub-Api-Version: 2026-03-10' --input - <<'JSON'
+{
+  "name": "Allow the ProvenDone gate",
+  "enforcement": "active",
+  "conditions": { "workflow_path": { "include": [".github/workflows/provendone.yml"], "exclude": [] } },
+  "rules": [{ "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target"] } }]
+}
+JSON
+```
+
+GitHub blocks it because it can be dangerous to run a PR's code this way. Here that code only runs inside the proof limits, and the workflow's GitHub token can only read.
+
 A failing check only blocks merging once you make it required. ProvenDone never changes your settings, so an admin does this once:
 
 1. On GitHub, open the repo's **Settings → Rules → Rulesets**, then choose **New ruleset → New branch ruleset**.
