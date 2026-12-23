@@ -13,6 +13,8 @@ type State = { title: string; edits: { editor: string; body: string }[] }; // Ne
 export type Pr = { url: string; isCrossRepository: boolean; head: string; base: string; title: string; body: string; draft: boolean };
 /** What the fake GitHub knows about PR #3. Labels are listed in the order they were added. */
 export type Pull = { issues: string[]; labels: { name: string; by: string }[] };
+/** What the person types into the CLI, and whether that is in a terminal. */
+export type Typing = { terminal: boolean; text: string };
 export type Run = { status: number | null; stdout: string; stderr: string };
 
 /** Your own git settings can't change the results, and a sandbox may hide them. */
@@ -33,6 +35,8 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
   write({ title, edits: [{ editor: 'owner', body }] });
   const setPrs = (prs: Pr[]) => writeFileSync(path('prs.json'), JSON.stringify(prs));
   setPrs([]);
+  const signIn = (login: string) => writeFileSync(path('login'), login);
+  signIn('owner');
   const setPull = (pull: Pull) => writeFileSync(path('pull.json'), JSON.stringify(pull));
 
   writeFileSync(join(repo, 'package.json'), '{ "name": "shop", "private": true, "scripts": { "test": "node --test" } }');
@@ -67,11 +71,12 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     else if (args[1] === 'graphql') {
       const nodes = issue.edits.map((e) => ({ editor: { login: e.editor }, diff: e.body }));
       console.log(JSON.stringify({ data: { repository: { issue: { userContentEdits: { nodes } } } } }));
-    } else if (args[0] === 'api') console.log(args[1].includes('/owner/') ? 'admin' : 'read');
+    } else if (args[1] === 'user') console.log(fs.readFileSync(at('login'), 'utf8'));
+    else if (args[0] === 'api') console.log(args[1].includes('/owner/') ? 'admin' : 'read');
     else if (args[2] !== '7') { console.error('issue not found'); process.exit(1); }
     else if (args[1] === 'view') console.log(JSON.stringify({ title: issue.title, body: issue.edits[0].body }));
     else if (args[1] === 'edit') {
-      issue.edits.unshift({ editor: 'owner', body: fs.readFileSync(0, 'utf8') });
+      issue.edits.unshift({ editor: fs.readFileSync(at('login'), 'utf8'), body: fs.readFileSync(0, 'utf8') });
       fs.writeFileSync(at('issue.json'), JSON.stringify(issue));
     } else { console.error('unexpected: ' + args.join(' ')); process.exit(1); }`);
   if (claude === 'fake') {
@@ -113,13 +118,16 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     startGit,
     setVersion,
     /** `answers` are what the fake Claude Code returns, in order. */
-    run(args: string[], answers: unknown[] = []): Promise<Run> {
+    run(args: string[], answers: unknown[] = [], typing: Typing = { terminal: false, text: '' }): Promise<Run> {
       const outputs = answers.map((a) =>
         a === 'usage limit' ? { is_error: true, session_id: 's', result: 'usage limit reached' } : { is_error: false, session_id: 's', ...asWork(a) });
       writeFileSync(path('answers.json'), JSON.stringify(outputs));
       return new Promise((done) => {
         const env = { ...process.env, ...GIT_ENV, PROVENDONE_TEST_DIR: dir, PATH: claude === 'fake' ? `${dir}:/usr/bin:/bin` : `${dir}:${process.env['PATH']}` };
-        const child = spawn(process.execPath, [...(claude === 'fake' ? ['--import', resolve('dist/test/fake-limits.js')] : []), resolve('dist/src/cli.js'), ...args], { cwd: repo, env });
+        const preload = [...(claude === 'fake' ? ['fake-limits'] : []), ...(typing.terminal ? ['fake-terminal'] : [])];
+        const child = spawn(process.execPath, [...preload.flatMap((name) => ['--import', resolve(`dist/test/${name}.js`)]), resolve('dist/src/cli.js'), ...args], { cwd: repo, env });
+        child.stdin.on('error', () => {}); // It may exit without reading.
+        child.stdin.end(typing.text);
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (chunk) => (stdout += chunk));
@@ -133,6 +141,10 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
       write({ ...state, edits: [{ editor, body: change(state.edits[0]?.body ?? '') }, ...state.edits] });
     },
     rename: (title: string) => write({ ...read(), title }),
+    /** The GitHub account the CLI uses from now on. */
+    signIn,
+    /** Commands under the stand-in limits can't read this file. */
+    hide: (file: string) => writeFileSync(path('hide'), file),
     setPrs,
     setPull,
     /** Every `gh` call that contains this text fails. */

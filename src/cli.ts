@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { createInterface } from 'node:readline';
 import { build } from './build.js';
-import { check, describe, type CheckedItem } from './check.js';
+import { check, describe, type CheckedItem, type Person, type Request } from './check.js';
 import { clarify } from './clarify.js';
 import { gate, NO_CONTRACT } from './gate.js';
 import type { Workplace } from './git.js';
@@ -79,7 +80,7 @@ async function runBuild(): Promise<void> {
 
 async function runCheck(): Promise<void> {
   console.log('Checking. This can take a while.');
-  const result = await check(Number(number), process.cwd());
+  const result = await check(Number(number), person(), process.cwd());
   switch (result.type) {
     case 'all done':
     case 'not done':
@@ -96,7 +97,7 @@ async function runCheck(): Promise<void> {
 
 async function runPr(): Promise<void> {
   console.log('Checking everything before opening a PR. This can take a while.');
-  const result = await pr(Number(number), process.cwd());
+  const result = await pr(Number(number), person(), process.cwd());
   switch (result.type) {
     case 'opened':
       console.log(`\nEverything in issue #${number} is proven. Opened a PR:\n  ${result.url}`);
@@ -137,10 +138,33 @@ async function runGate(): Promise<void> {
   }
 }
 
+/** Only an answer typed in a terminal counts, after the person could read the question there. */
+function person(): Person {
+  return process.stdin.isTTY && process.stdout.isTTY ? { type: 'at a terminal', ask } : { type: 'nobody' };
+}
+
+function ask({ commands, commit, changes }: Request): Promise<boolean> {
+  console.log(`\nThe code changes in commit ${commit}:\n\n${visible(changes)}`);
+  console.log(`\nThe locked contract runs these commands without limits. They can use all your files and logins:\n${commands.map((command) => `  ${visible(command)}`).join('\n')}\n`);
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((resolve) => {
+    terminal.on('close', () => resolve(false)); // Closed without an answer.
+    terminal.question('Run them on the code changes above? Type yes to agree: ', (answer) => {
+      resolve(/^y(es)?$/i.test(answer.trim()));
+      terminal.close();
+    });
+  });
+}
+
+/** Shows control and invisible characters as codes, so untrusted text can't hide part of itself in the terminal. */
+function visible(text: string): string {
+  return text.replace(/(?![\n\t])[\p{Cc}\p{Cf}]/gu, (char) => `\\u{${char.codePointAt(0)?.toString(16)}}`);
+}
+
 function showItems(items: CheckedItem[]): void {
   for (const { item, result } of items) {
     const { proof } = item;
-    const how = proof.type === 'command' ? `Proof: ${proof.command}` : `A person checks: ${proof.steps}`;
+    const how = proof.type === 'human' ? `A person checks: ${proof.steps}` : `Proof: ${proof.command}`;
     console.log(`\n${item.text}\n  ${how}\n  Result: ${describe(result)}`);
   }
 }

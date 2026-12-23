@@ -7,6 +7,7 @@ import { describe, test } from 'node:test';
 import { z } from 'zod';
 import { buildWithClaude } from '../src/claude.js';
 import { stage, withContract } from '../src/contract.js';
+import { YES } from './built-repo.js';
 import { fakeRepo } from './fake.js';
 
 // Side by side, because each test mostly waits.
@@ -25,6 +26,45 @@ describe('the real tools', { concurrency: true }, () => {
     assert.deepEqual(stage({ title, description: repo.body() }), { type: 'unlocked' });
     repo.edit('owner', (b) => b.replace('- [ ] Lock', '- [x] Lock'));
     assert.match((await repo.run(['clarify', '7'])).stdout, /Locked by owner/);
+  });
+
+  test('a ticket that needs a login gets a marked command with the real Claude Code', async () => {
+    const title = 'Summarise an order with Claude Code';
+    const repo = fakeRepo(title, `Add summary.js. "node summary.js" asks the Claude Code installed on this computer, using the login that is already there, for a one-line summary of a made-up order, and prints it.
+
+The only thing to prove: with the real Claude Code and its real login, it exits with 0 and prints a line that is not empty. A stand-in for Claude Code would not prove that.`, 'real');
+    for (let i = 0; i < 4; i++) {
+      const run = await repo.run(['clarify', '7']);
+      assert.equal(run.status, 0, run.stderr);
+      if (run.stdout.startsWith('Contract written')) break;
+      repo.edit('owner', (b) => b.replaceAll('- [ ]', '- [x]'));
+    }
+    console.log(repo.body());
+    const locked = stage({ title, description: repo.body().replace('- [ ] Lock', '- [x] Lock') });
+    assert.ok(locked.type === 'ticked', locked.type);
+    const types = locked.doneItems.map(({ proof }) => proof.type);
+    assert.ok(types.includes('command without limits'), types.join());
+    assert.ok(!types.includes('human'), types.join());
+  });
+
+  test('proves a login with a marked command with the real Claude Code', async () => {
+    const title = 'Login';
+    const command = `test -f new.txt && claude --print 'Reply with only the word ready.' | grep -qi ready`;
+    const repo = fakeRepo(title, withContract({ title, description: 'Check the login.' }, {
+      requirements: [{ text: 'Claude Code answers.', source: 'human' }],
+      outOfScope: [],
+      doneItems: [{ text: 'Claude Code answers', proof: { type: 'command without limits', command } }],
+    }), 'real');
+    repo.startGit();
+    repo.edit('owner', (b) => b.replace('- [ ] Lock', '- [x] Lock'));
+    repo.git(['worktree', 'add', '-q', '-b', 'provendone/issue-7', repo.workplace]);
+    writeFileSync(join(repo.workplace, 'new.txt'), 'new');
+    repo.git(['add', '-A'], repo.workplace);
+    repo.git(['commit', '-qm', 'work'], repo.workplace);
+    const { status, stdout, stderr } = await repo.run(['check', '7'], [], YES);
+    assert.equal(status, 0, stdout + stderr);
+    assert.match(stdout, /Result: proven$/m);
+    assert.match(repo.body(), /Saved result: proven on commit [0-9a-f]{40}$/m);
   });
 
   test('real Claude Code stays inside its folder while building', async () => {

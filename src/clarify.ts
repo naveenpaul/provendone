@@ -85,9 +85,12 @@ Requirements: mark each source honestly.
 - "assumed": you are filling a gap. Never present a guess as "human" or "code".
 
 Done items: each one is a specific result someone can observe, with example values where useful.
-- Use a "command" proof when an automated test can show it. It must run in CI from the repo root, use this repo's own tools, and run only the test for that one item, for example by test name. No two items share a command.
-- Use a "human" proof only when a command can't show it. Give exact steps in one line.
-  Keep it to about a minute of someone's time: prefer "run this command and check that it says X". Ask for a new repo, account or device only when nothing else can show it.
+- Use a "command" proof for every check with a clear pass or fail. It must run in CI from the repo root, use this repo's own tools, and run only the test for that one item, for example by test name. No two items share a command.
+  These commands run under limits: they can't read the home folder or any login, and can only reach the npm registry.
+- Use a "command without limits" proof when a check has a clear pass or fail but those limits would stop it, for example because it needs a login or the real Claude Code. Never use it for anything else.
+  The same rules apply, except that it runs on a person's own computer with their logins instead of in CI. Keep it small, because it can use up their paid plan.
+- Use a "human" proof only to judge what a command can't, such as whether a screen is easy to read. Never ask a person to run a command and report the result. Give exact steps in one line.
+  Keep it to about a minute of someone's time. Ask for a new repo, account or device only when nothing else can show it.
 
 Use plain language that someone who doesn't code can follow, except in commands.
 Keep it as short as the ticket allows, and never repeat a point. Never include secrets.`;

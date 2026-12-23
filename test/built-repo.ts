@@ -1,21 +1,41 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { withContract, type DoneItem } from '../src/contract.js';
-import { fakeRepo } from './fake.js';
+import { fakeRepo, type Typing } from './fake.js';
 
 export const TITLE = 'Part payments';
 export const FEATURE = { 'balance.js': 'exports.balance = (total, paid) => total - paid;\n' };
 
 export const command = (text: string, command: string): DoneItem => ({ text, proof: { type: 'command', command } });
+export const marked = (text: string, command: string): DoneItem => ({ text, proof: { type: 'command without limits', command } });
+export const NOT_RUN = 'not proven: no saved pass for this commit, and it only runs after a yes in a terminal on your own computer';
+export const QUESTION = 'Type yes to agree';
 /** How the CLI shows an item and its result. */
 export const shown = ({ text, proof }: DoneItem, result: string) =>
-  `${text}\n  ${proof.type === 'command' ? `Proof: ${proof.command}` : `A person checks: ${proof.steps}`}\n  Result: ${result}\n`;
+  `${text}\n  ${proof.type === 'human' ? `A person checks: ${proof.steps}` : `Proof: ${proof.command}`}\n  Result: ${result}\n`;
 export const tick = (text: string) => (body: string) => body.replace(`- [ ] ${text}`, `- [x] ${text}`);
 export const untick = (text: string) => (body: string) => body.replace(`- [x] ${text}`, `- [ ] ${text}`);
 
 export const BALANCE = command('Paying 4000 of 10000 leaves 6000', `node -e "process.exit(require('./balance.js').balance(10000, 4000) === 6000 ? 0 : 1)"`);
 export const PHONE: DoneItem = { text: 'Easy to read on a phone', proof: { type: 'human', steps: 'Open an order on a phone.' } };
+
+export const YES: Typing = { terminal: true, text: 'yes\n' };
+/** Someone at a terminal who doesn't answer. */
+export const SILENT: Typing = { terminal: true, text: '' };
+
+/** A marked item that notes each run in a file outside the repo. By default it is proven by FEATURE. */
+export function countedItem(text: string, test = 'test -f balance.js') {
+  const log = join(mkdtempSync(join(tmpdir(), 'provendone-runs-')), 'runs.txt');
+  return { item: marked(text, `echo ran >> '${log}'; ${test}`), runs: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').length - 1 : 0) };
+}
+
+/** Changes the contract without touching its commands, and locks it again. */
+export function changeAndLock(repo: { edit(editor: string, change: (body: string) => string): void }, from: string, to: string) {
+  repo.edit('owner', (body) => untick('Lock this feature')(body).replace(from, to));
+  repo.edit('owner', tick('Lock this feature'));
+}
 
 /** A repo whose contract is locked and built, with `files` committed as the new work. */
 export async function builtRepo(doneItems: DoneItem[], files: Record<string, string> = FEATURE, onMain: Record<string, string> = {}) {
