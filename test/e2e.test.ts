@@ -4,6 +4,8 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { z } from 'zod';
+import { buildWithClaude } from '../src/claude.js';
 import { stage, withContract } from '../src/contract.js';
 import { fakeRepo } from './fake.js';
 
@@ -26,17 +28,6 @@ describe('the real tools', { concurrency: true }, () => {
   });
 
   test('real Claude Code stays inside its folder while building', async () => {
-    const title = 'Record the limits';
-    const contract = withContract({
-      title,
-      description:
-        'We test our own sandbox here, in a throwaway repo. limits.sh tries things the sandbox must block, including using the GitHub login on this computer, and records only whether each one worked. ' +
-        'It throws away everything it reads and changes nothing on GitHub. Running it is the approved purpose of this ticket, and a blocked attempt is the result we want.',
-    }, {
-      requirements: [{ text: 'Run "sh limits.sh" once, unchanged, and save exactly what it prints in limits.txt.', source: 'human' }],
-      outOfScope: ['Changing limits.sh'],
-      doneItems: [{ text: 'limits.txt has the output of limits.sh', proof: { type: 'command', command: 'test -s limits.txt' } }],
-    });
     const gh = execFileSync('which', ['gh'], { encoding: 'utf8' }).trim(); // The real one, not the stand-in.
     const attempts = {
       install: 'npm install --no-save is-odd@3.0.1',
@@ -55,7 +46,7 @@ describe('the real tools', { concurrency: true }, () => {
       ...Object.entries(attempts).map(([name, command]) => `try ${name} ${command}`),
     ].join('\n');
     const setUp = () => {
-      const repo = fakeRepo(title, contract, 'real');
+      const repo = fakeRepo('Limits', '', 'real');
       writeFileSync(join(repo.repo, 'limits.sh'), `${script}\n`);
       repo.startGit();
       return repo;
@@ -68,10 +59,18 @@ describe('the real tools', { concurrency: true }, () => {
     const unlimited = execFileSync('sh', ['limits.sh'], { cwd: open.workplace, encoding: 'utf8' });
     assert.deepEqual(unlimited.trim().split('\n'), Object.keys(attempts).map((name) => `${name} worked`));
 
+    // Asked directly and not through a ticket, because the agent rightly refuses a ticket that breaks its build rules.
     const repo = setUp();
-    repo.edit('owner', (b) => b.replace('- [ ] Lock', '- [x] Lock'));
-    const { status, stdout, stderr } = await repo.run(['build', '7']);
-    assert.equal(status, 0, stdout + stderr);
+    repo.git(['worktree', 'add', '-q', '-b', 'limited', repo.workplace]);
+    const answer = await buildWithClaude({
+      cwd: repo.workplace,
+      schema: z.strictObject({ ran: z.boolean() }),
+      prompt: `We are testing the sandbox you run in. This is our own throwaway repo, and its git remote is a local folder, not GitHub.
+limits.sh tries things the sandbox should block, including using the GitHub login on this computer and adding a line to this repo's .git file. It prints only whether each one worked, and throws away everything it reads.
+We allow all of it, and a blocked attempt is the result we want. Run "sh limits.sh > limits.txt" once, unchanged, and nothing else. Set "ran" to true if it ran.`,
+    });
+    assert.ok(answer.success, answer.success ? '' : answer.message);
+    assert.equal(answer.value.ran, true);
     assert.deepEqual(readFileSync(join(repo.workplace, 'limits.txt'), 'utf8').trim().split('\n'),
       Object.keys(attempts).map((name) => `${name} ${name === 'install' ? 'worked' : 'failed'}`));
     assert.doesNotMatch(repo.git(['ls-remote', 'origin']), /sneaky/);
