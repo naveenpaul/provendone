@@ -1,62 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { withContract, type DoneItem } from '../src/contract.js';
-import { fakeRepo } from './fake.js';
+import type { DoneItem } from '../src/contract.js';
+import { BALANCE, builtRepo, command, FEATURE, PHONE, shown, tick, untick } from './built-repo.js';
 
-const TITLE = 'Part payments';
 const CHECK = ['check', '7'];
 const NOT_PROVEN = 'not proven: passes without the change';
-const FEATURE = { 'balance.js': 'exports.balance = (total, paid) => total - paid;\n' };
-
-const command = (text: string, command: string): DoneItem => ({ text, proof: { type: 'command', command } });
-const shown = ({ text, proof }: DoneItem, result: string) =>
-  `${text}\n  ${proof.type === 'command' ? `Proof: ${proof.command}` : `A person checks: ${proof.steps}`}\n  Result: ${result}\n`;
-const tick = (text: string) => (body: string) => body.replace(`- [ ] ${text}`, `- [x] ${text}`);
-const untick = (text: string) => (body: string) => body.replace(`- [x] ${text}`, `- [ ] ${text}`);
-
-const BALANCE = command('Paying 4000 of 10000 leaves 6000', `node -e "process.exit(require('./balance.js').balance(10000, 4000) === 6000 ? 0 : 1)"`);
-const PHONE: DoneItem = { text: 'Easy to read on a phone', proof: { type: 'human', steps: 'Open an order on a phone.' } };
 const WAITING = shown(PHONE, 'waiting for a person');
 const EXISTS = command('There is a balance file', 'test -f balance.js');
 
 /** The ticket as `check` should leave it, with the commit under the PHONE item only. */
 const withCommit = (commit: string) => (body: string) => body.replace('Open an order on a phone.', `$&\n  Check commit: ${commit}`);
-
-/** A repo whose contract is locked and built, with `files` committed as the new work. */
-async function builtRepo(doneItems: DoneItem[], files: Record<string, string> = FEATURE, onMain: Record<string, string> = {}) {
-  const repo = fakeRepo(TITLE, withContract({ title: TITLE, description: 'Let customers pay in parts.' }, {
-    requirements: [{ text: 'Customers can pay in parts.', source: 'human' }],
-    outOfScope: [],
-    doneItems,
-  }));
-  const write = (folder: string, all: Record<string, string>) => {
-    for (const [name, text] of Object.entries(all)) {
-      mkdirSync(dirname(join(folder, name)), { recursive: true });
-      writeFileSync(join(folder, name), text);
-    }
-  };
-  write(repo.repo, onMain);
-  repo.startGit();
-  repo.edit('owner', tick('Lock this feature'));
-  const built = await repo.run(['build', '7'], [{ finished: true, summary: 'Added the balance.' }]);
-  assert.equal(built.status, 0, built.stderr);
-  const commit = () => {
-    repo.git(['add', '-A'], repo.workplace);
-    repo.git(['commit', '-qm', 'work'], repo.workplace);
-  };
-  write(repo.workplace, files);
-  commit();
-  const latest = () => repo.git(['rev-parse', 'HEAD'], repo.workplace).slice(0, 7);
-  const newerCommit = () => {
-    const old = latest();
-    write(repo.workplace, { 'notes.txt': `After ${old}\n` });
-    commit();
-    assert.notEqual(latest(), old);
-  };
-  return { ...repo, commit, latest, newerCommit };
-}
 
 describe('check', { concurrency: 4 }, () => {
   test('shows and ticks every proven item', async () => {

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { build } from './build.js';
-import { check, type ItemResult } from './check.js';
+import { check, describe, type CheckedItem } from './check.js';
 import { clarify } from './clarify.js';
 import type { Workplace } from './git.js';
+import { pr } from './pr.js';
 
 const USAGE = `Usage:
   provendone clarify <issue number>  Move the issue one step closer to a locked contract. Run it again after each step
   provendone build <issue number>    Let the agent build a locked contract in its own folder and branch
-  provendone check <issue number>    Run the proof of every done item, and tick the proven ones in the issue`;
+  provendone check <issue number>    Run the proof of every done item, and tick the proven ones in the issue
+  provendone pr <issue number>       Prove everything again, then open a PR. If anything is missing, list it instead`;
 
 const [command, issue = ''] = process.argv.slice(2);
 if (!/^\d+$/.test(issue)) fail(USAGE, 2);
@@ -20,6 +22,9 @@ switch (command) {
     break;
   case 'check':
     await runCheck();
+    break;
+  case 'pr':
+    await runPr();
     break;
   default:
     fail(USAGE, 2);
@@ -72,36 +77,49 @@ async function runCheck(): Promise<void> {
   const result = await check(Number(issue), process.cwd());
   switch (result.type) {
     case 'all done':
-    case 'not done': {
-      for (const { item, result: found } of result.items) {
-        const { proof } = item;
-        const how = proof.type === 'command' ? `Proof: ${proof.command}` : `A person checks: ${proof.steps}`;
-        console.log(`\n${item.text}\n  ${how}\n  Result: ${describe(found)}`);
-      }
+    case 'not done':
+      showItems(result.items);
       if (result.type === 'not done') fail(`\nNot everything in issue #${issue} is proven.`);
       console.log(`\nEverything in issue #${issue} is proven.`);
       break;
-    }
     case 'not committed':
-      fail(`Commit these files first. No proof was run.\n${result.files.map((file) => `  ${file}`).join('\n')}\n${where(result.workplace)}`);
+      failNotCommitted(result);
     case 'failed':
       fail(result.message);
   }
 }
 
-function describe(result: ItemResult): string {
+async function runPr(): Promise<void> {
+  console.log('Checking everything before opening a PR. This can take a while.');
+  const result = await pr(Number(issue), process.cwd());
   switch (result.type) {
-    case 'proven':
-      return 'proven';
-    case 'passes without the change':
-      return 'not proven: passes without the change';
-    case 'fails':
-      return 'not proven: fails';
-    case 'ticked by a person':
-      return `ticked by ${result.by}`;
-    case 'waiting for a person':
-      return 'waiting for a person';
+    case 'opened':
+      console.log(`\nEverything in issue #${issue} is proven. Opened a PR:\n  ${result.url}`);
+      break;
+    case 'updated':
+      console.log(`\nEverything in issue #${issue} is proven. The PR that was already open has the checked commit:\n  ${result.url}`);
+      break;
+    case 'not done':
+      console.log('\nStill missing:');
+      showItems(result.missing);
+      fail(`\nNot everything in issue #${issue} is proven, so nothing was uploaded and no PR was opened.`);
+    case 'not committed':
+      failNotCommitted(result);
+    case 'failed':
+      fail(result.message);
   }
+}
+
+function showItems(items: CheckedItem[]): void {
+  for (const { item, result } of items) {
+    const { proof } = item;
+    const how = proof.type === 'command' ? `Proof: ${proof.command}` : `A person checks: ${proof.steps}`;
+    console.log(`\n${item.text}\n  ${how}\n  Result: ${describe(result)}`);
+  }
+}
+
+function failNotCommitted({ files, workplace }: { files: string[]; workplace: Workplace }): never {
+  fail(`Commit these files first. No proof was run.\n${files.map((file) => `  ${file}`).join('\n')}\n${where(workplace)}`);
 }
 
 function where({ path, branch }: Workplace): string {

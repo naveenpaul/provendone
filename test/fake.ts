@@ -9,6 +9,8 @@ const asWork = (a: unknown) =>
   typeof a === 'object' && a !== null && 'files' in a && 'answer' in a ? { files: a.files, structured_output: a.answer } : { structured_output: a };
 
 type State = { title: string; edits: { editor: string; body: string }[] }; // Newest first, like GitHub.
+/** An open PR on the fake GitHub. */
+export type Pr = { url: string; isCrossRepository: boolean; head: string; base: string; title: string; body: string; draft: boolean };
 export type Run = { status: number | null; stdout: string; stderr: string };
 
 /** Your own git settings can't change the results, and a sandbox may hide them. */
@@ -27,12 +29,26 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
   const read = () => JSON.parse(readFileSync(path('issue.json'), 'utf8')) as State;
   const write = (state: State) => writeFileSync(path('issue.json'), JSON.stringify(state));
   write({ title, edits: [{ editor: 'owner', body }] });
+  const setPrs = (prs: Pr[]) => writeFileSync(path('prs.json'), JSON.stringify(prs));
+  setPrs([]);
 
   writeFileSync(join(repo, 'package.json'), '{ "name": "shop", "private": true, "scripts": { "test": "node --test" } }');
   program('gh', `
     const args = process.argv.slice(2);
     const issue = JSON.parse(fs.readFileSync(at('issue.json'), 'utf8'));
     if (args[0] === 'repo') console.log('main');
+    else if (args[0] === 'pr') {
+      const prs = JSON.parse(fs.readFileSync(at('prs.json'), 'utf8'));
+      const value = (name) => args[args.indexOf(name) + 1];
+      if (args[1] === 'list') console.log(JSON.stringify(prs.filter((pr) => pr.head === value('--head'))));
+      else if (args[1] === 'create') {
+        require('node:child_process').execFileSync('git', ['--git-dir', at('github.git'), 'rev-parse', '--verify', 'refs/heads/' + value('--head')]);
+        const url = 'https://github.example.test/shop/pull/' + (prs.length + 1);
+        const pr = { url, isCrossRepository: false, head: value('--head'), base: value('--base'), title: value('--title'), body: fs.readFileSync(0, 'utf8'), draft: args.includes('--draft') || args.includes('-d') };
+        fs.writeFileSync(at('prs.json'), JSON.stringify([...prs, pr]));
+        console.log(url);
+      } else { console.error('unexpected: ' + args.join(' ')); process.exit(1); }
+    }
     else if (args[1] === 'graphql') {
       const nodes = issue.edits.map((e) => ({ editor: { login: e.editor }, diff: e.body }));
       console.log(JSON.stringify({ data: { repository: { issue: { userContentEdits: { nodes } } } } }));
@@ -102,6 +118,8 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
       write({ ...state, edits: [{ editor, body: change(state.edits[0]?.body ?? '') }, ...state.edits] });
     },
     rename: (title: string) => write({ ...read(), title }),
+    setPrs,
+    prs: () => JSON.parse(readFileSync(path('prs.json'), 'utf8')) as Pr[],
     prompts: () => (existsSync(path('prompts.txt')) ? readFileSync(path('prompts.txt'), 'utf8') : ''),
     /** Every command that ran under the stand-in limits, one per line. */
     ran: () => (existsSync(path('ran.txt')) ? readFileSync(path('ran.txt'), 'utf8') : ''),
