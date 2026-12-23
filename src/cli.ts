@@ -2,15 +2,15 @@
 import { readFile } from 'node:fs/promises';
 import { askClaude } from './claude.js';
 import { Contract, contractId, type Ticket } from './contract.js';
+import { readIssue } from './github.js';
 
-const [command, file] = process.argv.slice(2);
-if (command !== 'draft' || file === undefined) {
-  console.error('Usage: provendone draft <ticket.md>\nThe first line is the title. The rest is the description.');
+const [command, source] = process.argv.slice(2);
+if (command !== 'draft' || source === undefined) {
+  console.error('Usage: provendone draft <issue number | ticket.md>\nIn a file, the first line is the title and the rest is the description.');
   process.exit(2);
 }
 
-const [title = '', ...rest] = (await readFile(file, 'utf8')).split('\n');
-const ticket: Ticket = { title: title.replace(/^#\s*/, '').trim(), description: rest.join('\n').trim() };
+const ticket = /^\d+$/.test(source) ? await ticketFromIssue(Number(source)) : await ticketFromFile(source);
 
 const answer = await askClaude({ prompt: draftPrompt(ticket), schema: Contract, cwd: process.cwd() });
 if (!answer.success) {
@@ -18,6 +18,20 @@ if (!answer.success) {
   process.exit(1);
 }
 console.log(JSON.stringify({ id: contractId(ticket, answer.value), ...answer.value }, null, 2));
+
+async function ticketFromIssue(number: number): Promise<Ticket> {
+  const issue = await readIssue(number, process.cwd());
+  if (!issue.success) {
+    console.error(issue.message);
+    process.exit(1);
+  }
+  return issue.ticket;
+}
+
+async function ticketFromFile(file: string): Promise<Ticket> {
+  const [title = '', ...rest] = (await readFile(file, 'utf8')).split('\n');
+  return { title: title.replace(/^#\s*/, '').trim(), description: rest.join('\n').trim() };
+}
 
 function draftPrompt(ticket: Ticket): string {
   return `Write the contract for this ticket. Read the code in the current directory first.

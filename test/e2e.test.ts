@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { askClaude } from '../src/claude.js';
 import { Contract } from '../src/contract.js';
+import { readIssue } from '../src/github.js';
 
 const shop = resolve('test/fixtures/shop');
 
@@ -29,4 +30,13 @@ describe('real Claude Code', { concurrency: true }, () => {
     assert.ok(second.success, JSON.stringify(second));
     assert.equal(second.value.word.toLowerCase(), 'mango');
   });
+});
+
+test('reads an issue from this repo, and explains a missing one', async () => {
+  const [found, missing] = await Promise.all([readIssue(1, '.'), readIssue(999999, '.')]);
+  assert.ok(found.success, JSON.stringify(found));
+  assert.equal(found.ticket.title, 'Draft a contract from a GitHub issue');
+  assert.match(found.ticket.description, /accept an issue number/);
+  assert.ok(!missing.success);
+  assert.match(missing.message, /Could not read issue #999999/);
 });
