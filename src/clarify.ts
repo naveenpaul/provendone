@@ -87,6 +87,7 @@ Requirements: mark each source honestly.
 Done items: each one is a specific result someone can observe, with example values where useful.
 - Use a "command" proof when an automated test can show it. It must run in CI from the repo root, use this repo's own tools, and run only the test for that one item, for example by test name. No two items share a command.
 - Use a "human" proof only when a command can't show it. Give exact steps in one line.
+  Keep it to about a minute of someone's time: prefer "run this command and check that it says X". Ask for a new repo, account or device only when nothing else can show it.
 
 Use plain language that someone who doesn't code can follow, except in commands.
 Keep it as short as the ticket allows, and never repeat a point. Never include secrets.`;
