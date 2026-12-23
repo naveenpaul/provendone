@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { itemTickedBy, withProgress, type DoneItem } from './contract.js';
+import { itemTickedBy, withProgress, type DoneItem, type Ticket } from './contract.js';
 import { fetchDefaultBranch, findWorkplace, gitWithoutHooks, type Workplace } from './git.js';
 import { readAccess, readHistory, replaceDescription } from './github.js';
 import { runLimited, turnOffLimits, turnOnLimits, type Place } from './limits.js';
@@ -44,9 +44,7 @@ export async function check(number: number, cwd: string): Promise<CheckResult> {
   const main = await fetchDefaultBranch(cwd);
   if (!main.success) return failed(main.message);
 
-  const people = await readPeopleTicks(number, ticket.description, doneItems, work.stdout, cwd);
-  if (people.type === 'failed') return people;
-  const checked = await checkItems(doneItems, people.names, { work: work.stdout, main: main.stdout }, cwd);
+  const checked = await checkCommit(number, { ticket, doneItems }, { work: work.stdout, main: main.stdout }, cwd);
   if (checked.type === 'failed') return checked;
   const { items } = checked;
 
@@ -58,6 +56,15 @@ export async function check(number: number, cwd: string): Promise<CheckResult> {
   }
   if (!ticks.every((ticked) => ticked)) return { type: 'not done', items };
   return { type: 'all done', items, title: ticket.title, commit: work.stdout, workplace };
+}
+
+type Commits = { work: string; main: string };
+type Checked = { type: 'checked'; items: CheckedItem[] } | Failed;
+
+/** The result of every done item for exactly this commit. Only reads the issue. */
+export async function checkCommit(number: number, { ticket, doneItems }: { ticket: Ticket; doneItems: DoneItem[] }, commits: Commits, cwd: string): Promise<Checked> {
+  const people = await readPeopleTicks(number, ticket.description, doneItems, commits.work, cwd);
+  return people.type === 'failed' ? people : checkItems(doneItems, people.names, commits, cwd);
 }
 
 export const isDone = ({ type }: ItemResult) => type === 'proven' || type === 'ticked by a person';
@@ -91,10 +98,8 @@ async function readPeopleTicks(number: number, description: string, doneItems: D
   return { type: 'read', names };
 }
 
-type Commits = { work: string; main: string };
-
 /** Runs the proofs in two temporary copies of the repo: one with the new work, one of the main branch with only its tests. */
-async function checkItems(doneItems: DoneItem[], people: (string | null)[], commits: Commits, cwd: string): Promise<{ type: 'checked'; items: CheckedItem[] } | Failed> {
+async function checkItems(doneItems: DoneItem[], people: (string | null)[], commits: Commits, cwd: string): Promise<Checked> {
   const folder = await realpath(await mkdtemp(join(tmpdir(), 'provendone-check-')));
   const place = (name: string): Place => ({ folder: join(folder, name), repo: join(folder, name, 'repo') });
   const work = place('work');

@@ -20,6 +20,8 @@ ProvenDone will be a command-line tool that works with CLI coding agents, starti
 
 `provendone pr <issue number>` runs every proof again, and only then uploads the checked commit and opens a PR to the default branch. If anything is missing or waiting for a person, it lists those items and opens nothing, not even a draft. If the PR is already open, it adds the newly proven commit to it.
 
+`provendone gate <PR number>` checks a PR on GitHub, so skipping the steps above doesn't skip the proof. It passes only if the PR links exactly one issue from the same repo, for example with "Closes #7", the issue's lock is valid, every command proof passes again on the PR's latest commit, and someone with write access ticked every item a person must check for that commit. It only reads the issue, uses no AI, and doesn't judge whether the PR contains extra changes. For a PR that needs no contract, someone with write access can add the label `no contract needed`. The label counts until someone removes it.
+
 Run `clarify` again after each step. It only counts a lock from someone with write access, and it never reads comments.
 
 It needs Node 20, [`gh`](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), all logged in as you. To try it:
@@ -29,6 +31,39 @@ git clone https://github.com/naveenpaul/provendone && cd provendone
 pnpm install && pnpm build
 cd /path/to/your/repo && node /path/to/provendone/dist/src/cli.js clarify 12
 ```
+
+## Block merging without proof
+
+This repo's [workflow](.github/workflows/provendone.yml) runs `provendone gate` on every PR. It starts working once it is on the main branch, and always uses the main branch's code, so a PR can't change its own check.
+
+In a public repo, GitHub blocks this kind of check, `pull_request_target`, until an admin allows it. This allows it for our workflow file only. Run it inside the repo:
+
+```sh
+gh api -X POST 'repos/{owner}/{repo}/actions/policies' -H 'X-GitHub-Api-Version: 2026-03-10' --input - <<'JSON'
+{
+  "name": "Allow the ProvenDone gate",
+  "enforcement": "active",
+  "conditions": { "workflow_path": { "include": [".github/workflows/provendone.yml"], "exclude": [] } },
+  "rules": [{ "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target"] } }]
+}
+JSON
+```
+
+GitHub blocks it because it can be dangerous to run a PR's code this way. Here that code only runs inside the proof limits, and the workflow's GitHub token can only read.
+
+A failing check only blocks merging once you make it required. ProvenDone never changes your settings, so an admin does this once:
+
+1. On GitHub, open the repo's **Settings → Rules → Rulesets**, then choose **New ruleset → New branch ruleset**.
+2. Give it a name and set **Enforcement status** to **Active**.
+3. Leave the **Bypass list** empty, so the rule also applies to admins.
+4. Under **Target branches**, choose **Add target → Include default branch**.
+5. Tick **Require a pull request before merging**.
+6. Tick **Require status checks to pass**, choose **Add checks**, type `ProvenDone gate`, and pick it with **GitHub Actions** as its source. If it isn't listed, open a PR so the check runs once, then try again.
+7. Choose **Create**.
+
+To use the exception, create a label named `no contract needed` under **Issues → Labels**.
+
+The check runs when a PR is opened, reopened, edited or pushed to, or when its labels change. It doesn't run when the issue changes. After you edit or tick something in the issue, open the check from the PR and choose **Re-run jobs**. Until then, the earlier result stays.
 
 ## License
 

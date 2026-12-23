@@ -2,6 +2,7 @@
 import { build } from './build.js';
 import { check, describe, type CheckedItem } from './check.js';
 import { clarify } from './clarify.js';
+import { gate, NO_CONTRACT } from './gate.js';
 import type { Workplace } from './git.js';
 import { pr } from './pr.js';
 
@@ -9,10 +10,11 @@ const USAGE = `Usage:
   provendone clarify <issue number>  Move the issue one step closer to a locked contract. Run it again after each step
   provendone build <issue number>    Let the agent build a locked contract in its own folder and branch
   provendone check <issue number>    Run the proof of every done item, and tick the proven ones in the issue
-  provendone pr <issue number>       Prove everything again, then open a PR. If anything is missing, list it instead`;
+  provendone pr <issue number>       Prove everything again, then open a PR. If anything is missing, list it instead
+  provendone gate <PR number>        Check that a PR meets its locked contract. GitHub runs this on every PR`;
 
-const [command, issue = ''] = process.argv.slice(2);
-if (!/^\d+$/.test(issue)) fail(USAGE, 2);
+const [command, number = ''] = process.argv.slice(2);
+if (!/^\d+$/.test(number)) fail(USAGE, 2);
 switch (command) {
   case 'clarify':
     await runClarify();
@@ -26,27 +28,30 @@ switch (command) {
   case 'pr':
     await runPr();
     break;
+  case 'gate':
+    await runGate();
+    break;
   default:
     fail(USAGE, 2);
 }
 
 async function runClarify(): Promise<void> {
-  const result = await clarify(Number(issue), process.cwd());
+  const result = await clarify(Number(number), process.cwd());
   switch (result.type) {
     case 'decisions added':
-      console.log(`Added ${result.count} to decide. Tick them in issue #${issue}, then run this again.`);
+      console.log(`Added ${result.count} to decide. Tick them in issue #${number}, then run this again.`);
       break;
     case 'waiting for decisions':
-      console.log(`Waiting: ${result.count} still to decide in issue #${issue}.`);
+      console.log(`Waiting: ${result.count} still to decide in issue #${number}.`);
       break;
     case 'contract written':
-      console.log(`Contract written. Read it in issue #${issue}, then tick "Lock this feature".`);
+      console.log(`Contract written. Read it in issue #${number}, then tick "Lock this feature".`);
       break;
     case 'waiting for lock':
-      console.log(`Waiting: tick "Lock this feature" in issue #${issue}.`);
+      console.log(`Waiting: tick "Lock this feature" in issue #${number}.`);
       break;
     case 'lock cancelled':
-      console.log(`Lock cancelled: the text changed after it was ticked, or the person who ticked it can't write to this repo. Tick it again in issue #${issue}.`);
+      console.log(`Lock cancelled: the text changed after it was ticked, or the person who ticked it can't write to this repo. Tick it again in issue #${number}.`);
       break;
     case 'locked':
       console.log(`Locked by ${result.by}. Ready to build.`);
@@ -58,7 +63,7 @@ async function runClarify(): Promise<void> {
 
 async function runBuild(): Promise<void> {
   console.log('Building. This can take a while.');
-  const result = await build(Number(issue), process.cwd());
+  const result = await build(Number(number), process.cwd());
   switch (result.type) {
     case 'built':
       console.log(`${result.summary}\n\nNot proven yet. Review the changes, then commit them.${where(result.workplace)}`);
@@ -66,7 +71,7 @@ async function runBuild(): Promise<void> {
     case 'stopped':
       fail(`The build stopped: ${result.reason}\n\nAnything it changed is still there.${where(result.workplace)}`);
     case 'already exists':
-      fail(`Issue #${issue} already has work, so nothing was changed.${where(result.workplace)}${howToRemove(result.workplace)}`);
+      fail(`Issue #${number} already has work, so nothing was changed.${where(result.workplace)}${howToRemove(result.workplace)}`);
     case 'failed':
       fail(result.message);
   }
@@ -74,13 +79,13 @@ async function runBuild(): Promise<void> {
 
 async function runCheck(): Promise<void> {
   console.log('Checking. This can take a while.');
-  const result = await check(Number(issue), process.cwd());
+  const result = await check(Number(number), process.cwd());
   switch (result.type) {
     case 'all done':
     case 'not done':
       showItems(result.items);
-      if (result.type === 'not done') fail(`\nNot everything in issue #${issue} is proven.`);
-      console.log(`\nEverything in issue #${issue} is proven.`);
+      if (result.type === 'not done') fail(`\nNot everything in issue #${number} is proven.`);
+      console.log(`\nEverything in issue #${number} is proven.`);
       break;
     case 'not committed':
       failNotCommitted(result);
@@ -91,22 +96,44 @@ async function runCheck(): Promise<void> {
 
 async function runPr(): Promise<void> {
   console.log('Checking everything before opening a PR. This can take a while.');
-  const result = await pr(Number(issue), process.cwd());
+  const result = await pr(Number(number), process.cwd());
   switch (result.type) {
     case 'opened':
-      console.log(`\nEverything in issue #${issue} is proven. Opened a PR:\n  ${result.url}`);
+      console.log(`\nEverything in issue #${number} is proven. Opened a PR:\n  ${result.url}`);
       break;
     case 'updated':
-      console.log(`\nEverything in issue #${issue} is proven. The PR that was already open has the checked commit:\n  ${result.url}`);
+      console.log(`\nEverything in issue #${number} is proven. The PR that was already open has the checked commit:\n  ${result.url}`);
       break;
     case 'not done':
       console.log('\nStill missing:');
       showItems(result.missing);
-      fail(`\nNot everything in issue #${issue} is proven, so nothing was uploaded and no PR was opened.`);
+      fail(`\nNot everything in issue #${number} is proven, so nothing was uploaded and no PR was opened.`);
     case 'not committed':
       failNotCommitted(result);
     case 'failed':
       fail(result.message);
+  }
+}
+
+async function runGate(): Promise<void> {
+  console.log(`Checking PR #${number}. This can take a while.`);
+  const result = await gate(Number(number), process.cwd());
+  switch (result.type) {
+    case 'no contract needed':
+      console.log(`\nPassed: ${result.by} added the label "${NO_CONTRACT}".`);
+      break;
+    case 'not one issue': {
+      const linked = result.issues.length === 0 ? 'no issue' : result.issues.map((issue) => `${issue.repo}#${issue.number}`).join(', ');
+      fail(`Blocked: a PR must link exactly one issue from this repo, for example with "Closes #7" in its description. This one links ${linked}.\nIf it needs no contract, someone with write access can add the label "${NO_CONTRACT}".`);
+    }
+    case 'all done':
+    case 'not done':
+      showItems(result.items);
+      if (result.type === 'not done') fail(`\nBlocked: not everything in issue #${result.issue} is proven for commit ${result.commit}.`);
+      console.log(`\nPassed: everything in issue #${result.issue} is proven for commit ${result.commit}.`);
+      break;
+    case 'failed':
+      fail(`Blocked: ${result.message}`);
   }
 }
 

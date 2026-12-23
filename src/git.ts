@@ -38,6 +38,15 @@ export function gitWithoutHooks(args: string[], cwd: string): Promise<GitResult>
 export async function fetchDefaultBranch(cwd: string): Promise<GitResult> {
   const branch = await readDefaultBranch(cwd);
   if (!branch.success) return branch;
-  const fetched = await git(['fetch', '--quiet', 'origin', branch.stdout.trim()], cwd);
+  return fetchCommit(branch.stdout.trim(), cwd);
+}
+
+/** The latest commit of a PR on GitHub, also when it comes from a fork. */
+export function fetchPrCommit(number: number, cwd: string): Promise<GitResult> {
+  return fetchCommit(`refs/pull/${number}/head`, cwd);
+}
+
+async function fetchCommit(ref: string, cwd: string): Promise<GitResult> {
+  const fetched = await git(['fetch', '--quiet', 'origin', ref], cwd);
   return fetched.success ? git(['rev-parse', 'FETCH_HEAD'], cwd) : fetched;
 }

@@ -11,6 +11,8 @@ const asWork = (a: unknown) =>
 type State = { title: string; edits: { editor: string; body: string }[] }; // Newest first, like GitHub.
 /** An open PR on the fake GitHub. */
 export type Pr = { url: string; isCrossRepository: boolean; head: string; base: string; title: string; body: string; draft: boolean };
+/** What the fake GitHub knows about PR #3. Labels are listed in the order they were added. */
+export type Pull = { issues: string[]; labels: { name: string; by: string }[] };
 export type Run = { status: number | null; stdout: string; stderr: string };
 
 /** Your own git settings can't change the results, and a sandbox may hide them. */
@@ -31,11 +33,14 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
   write({ title, edits: [{ editor: 'owner', body }] });
   const setPrs = (prs: Pr[]) => writeFileSync(path('prs.json'), JSON.stringify(prs));
   setPrs([]);
+  const setPull = (pull: Pull) => writeFileSync(path('pull.json'), JSON.stringify(pull));
 
   writeFileSync(join(repo, 'package.json'), '{ "name": "shop", "private": true, "scripts": { "test": "node --test" } }');
   program('gh', `
     const args = process.argv.slice(2);
     const issue = JSON.parse(fs.readFileSync(at('issue.json'), 'utf8'));
+    const down = fs.existsSync(at('down')) ? fs.readFileSync(at('down'), 'utf8') : null;
+    if (down !== null && args.join(' ').includes(down)) { console.error('HTTP 502: made-up outage'); process.exit(1); }
     if (args[0] === 'repo') console.log('main');
     else if (args[0] === 'pr') {
       const prs = JSON.parse(fs.readFileSync(at('prs.json'), 'utf8'));
@@ -48,6 +53,16 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
         fs.writeFileSync(at('prs.json'), JSON.stringify([...prs, pr]));
         console.log(url);
       } else { console.error('unexpected: ' + args.join(' ')); process.exit(1); }
+    }
+    else if (args[1] === 'graphql' && args.join(' ').includes('pullRequest(')) {
+      if (!args.includes('number=3')) { console.error('PR not found'); process.exit(1); }
+      const { issues, labels } = JSON.parse(fs.readFileSync(at('pull.json'), 'utf8'));
+      const pullRequest = {
+        closingIssuesReferences: { nodes: issues.map((issue) => ({ number: Number(issue.split('#')[1]), repository: { nameWithOwner: issue.split('#')[0] } })) },
+        labels: { nodes: labels.map(({ name }) => ({ name })) },
+        timelineItems: { nodes: labels.map(({ name, by }) => ({ actor: { login: by }, label: { name } })) },
+      };
+      console.log(JSON.stringify({ data: { repository: { nameWithOwner: 'made-up/shop', pullRequest } } }));
     }
     else if (args[1] === 'graphql') {
       const nodes = issue.edits.map((e) => ({ editor: { login: e.editor }, diff: e.body }));
@@ -119,6 +134,9 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     },
     rename: (title: string) => write({ ...read(), title }),
     setPrs,
+    setPull,
+    /** Every `gh` call that contains this text fails. */
+    breakGitHub: (call: string) => writeFileSync(path('down'), call),
     prs: () => JSON.parse(readFileSync(path('prs.json'), 'utf8')) as Pr[],
     prompts: () => (existsSync(path('prompts.txt')) ? readFileSync(path('prompts.txt'), 'utf8') : ''),
     /** Every command that ran under the stand-in limits, one per line. */

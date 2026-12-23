@@ -1,11 +1,15 @@
 import { mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime'; // The sandbox inside Claude Code, so proofs get the build's limits.
 import { run, type Run } from './run.js';
 
 export const REGISTRY = 'registry.npmjs.org';
 /** Node may be installed in the home folder, which is otherwise hidden. */
 export const NODE_FOLDER = dirname(dirname(process.execPath));
+
+/** On Linux the sandbox starts a helper from its own package, which may also be in the home folder. */
+const SANDBOX_FOLDER = dirname(dirname(fileURLToPath(import.meta.resolve('@anthropic-ai/sandbox-runtime'))));
 
 /** Only what programs need to run, so no token in the environment gets through. The usual caches are in the home folder. */
 export function limitedEnv(caches: string): NodeJS.ProcessEnv {
@@ -50,7 +54,7 @@ export async function runLimited(command: string, { folder, repo }: Place): Prom
     await mkdir(temp, { recursive: true });
     process.env['CLAUDE_CODE_TMPDIR'] = temp; // How the sandbox is told which TMPDIR to give the command.
     limited = await SandboxManager.wrapWithSandbox(command, undefined, {
-      filesystem: { denyRead: ['~'], allowRead: [folder, NODE_FOLDER], allowWrite: [folder], denyWrite: [join(repo, '.git')] },
+      filesystem: { denyRead: ['~'], allowRead: [folder, NODE_FOLDER, SANDBOX_FOLDER], allowWrite: [folder], denyWrite: [join(repo, '.git')] },
     });
   } catch (error) {
     return { success: false, message: reason(error) };

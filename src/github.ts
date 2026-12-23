@@ -77,6 +77,48 @@ export async function findOpenPr(branch: string, cwd: string): Promise<OpenPrRes
   return { success: true, url: own?.url ?? null };
 }
 
+const PrData = z.object({
+  data: z.object({
+    repository: z.object({
+      nameWithOwner: z.string(),
+      pullRequest: z.object({
+        closingIssuesReferences: z.object({
+          nodes: z.array(z.object({ number: z.number(), repository: z.object({ nameWithOwner: z.string() }) })),
+        }),
+        labels: z.object({ nodes: z.array(z.object({ name: z.string() })) }).nullable(),
+        timelineItems: z.object({
+          nodes: z.array(z.object({ actor: z.object({ login: z.string() }).nullable(), label: z.object({ name: z.string() }) })),
+        }),
+      }),
+    }),
+  }),
+});
+
+export type LinkedIssue = { number: number; repo: string; inThisRepo: boolean };
+/** `addedBy` is null when GitHub no longer shows who added the label. */
+export type Label = { name: string; addedBy: string | null };
+export type PrDataResult = { success: true; issues: LinkedIssue[]; labels: Label[] } | { success: false; message: string };
+
+/** The issues GitHub will close with this PR, and the labels it has now. */
+export async function readPr(number: number, cwd: string): Promise<PrDataResult> {
+  const query = `query($owner: String!, $name: String!, $number: Int!) {
+    repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) {
+      closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } }
+      labels(first: 100) { nodes { name } }
+      timelineItems(last: 100, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { actor { login } label { name } } } } } } }`;
+  const args = ['api', 'graphql', '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${number}`, '-f', `query=${query}`];
+  const read = await gh(args, cwd);
+  if (!read.success) return { success: false, message: `Could not read PR #${number}: ${read.message}` };
+  const { nameWithOwner, pullRequest } = PrData.parse(JSON.parse(read.stdout)).data.repository;
+  const issues = pullRequest.closingIssuesReferences.nodes.map((issue) => {
+    const repo = issue.repository.nameWithOwner;
+    return { number: issue.number, repo, inThisRepo: repo === nameWithOwner };
+  });
+  const added = pullRequest.timelineItems.nodes; // Oldest first, so the last one put the label there.
+  const labels = (pullRequest.labels?.nodes ?? []).map(({ name }) => ({ name, addedBy: added.findLast(({ label }) => label.name === name)?.actor?.login ?? null }));
+  return { success: true, issues, labels };
+}
+
 /** Opens a PR for a branch that is already on GitHub, and returns its link. */
 export function createPr({ title, body, base, head }: { title: string; body: string; base: string; head: string }, cwd: string): Promise<GhResult> {
   return gh(['pr', 'create', '--title', title, '--base', base, '--head', head, '--body-file', '-'], cwd, body);
