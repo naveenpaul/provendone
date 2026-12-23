@@ -18,7 +18,7 @@ export type CheckedItem = { item: DoneItem; result: ItemResult };
 
 type Failed = { type: 'failed'; message: string };
 export type CheckResult =
-  | { type: 'all done'; items: CheckedItem[] }
+  | { type: 'all done'; items: CheckedItem[]; title: string; commit: string; workplace: Workplace }
   | { type: 'not done'; items: CheckedItem[] }
   | { type: 'not committed'; workplace: Workplace; files: string[] }
   | Failed;
@@ -50,13 +50,31 @@ export async function check(number: number, cwd: string): Promise<CheckResult> {
   if (checked.type === 'failed') return checked;
   const { items } = checked;
 
-  const ticks = items.map(({ result }) => result.type === 'proven' || result.type === 'ticked by a person');
+  const ticks = items.map(({ result }) => isDone(result));
   const after = withProgress(ticket.description, ticks, work.stdout);
   if (after !== ticket.description) {
     const saved = await replaceDescription(number, ticket, after, cwd);
     if (!saved.success) return failed(saved.message);
   }
-  return { type: ticks.every((ticked) => ticked) ? 'all done' : 'not done', items };
+  if (!ticks.every((ticked) => ticked)) return { type: 'not done', items };
+  return { type: 'all done', items, title: ticket.title, commit: work.stdout, workplace };
+}
+
+export const isDone = ({ type }: ItemResult) => type === 'proven' || type === 'ticked by a person';
+
+export function describe(result: ItemResult): string {
+  switch (result.type) {
+    case 'proven':
+      return 'proven';
+    case 'passes without the change':
+      return 'not proven: passes without the change';
+    case 'fails':
+      return 'not proven: fails';
+    case 'ticked by a person':
+      return `ticked by ${result.by}`;
+    case 'waiting for a person':
+      return 'waiting for a person';
+  }
 }
 
 /** For each done item a person must check, who with write access ticked it for this commit, or null. */

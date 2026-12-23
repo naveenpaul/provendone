@@ -65,6 +65,23 @@ export function readDefaultBranch(cwd: string): Promise<GhResult> {
   return gh(['repo', 'view', '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name'], cwd);
 }
 
+const OpenPrs = z.array(z.object({ url: z.string(), isCrossRepository: z.boolean() }));
+
+export type OpenPrResult = { success: true; url: string | null } | { success: false; message: string };
+
+/** The open PR of this repo's own branch. A fork can have a branch with the same name, so its PRs don't count. */
+export async function findOpenPr(branch: string, cwd: string): Promise<OpenPrResult> {
+  const list = await gh(['pr', 'list', '--head', branch, '--state', 'open', '--json', 'url,isCrossRepository'], cwd);
+  if (!list.success) return { success: false, message: `Could not look for an open PR: ${list.message}` };
+  const own = OpenPrs.parse(JSON.parse(list.stdout)).find((pr) => !pr.isCrossRepository);
+  return { success: true, url: own?.url ?? null };
+}
+
+/** Opens a PR for a branch that is already on GitHub, and returns its link. */
+export function createPr({ title, body, base, head }: { title: string; body: string; base: string; head: string }, cwd: string): Promise<GhResult> {
+  return gh(['pr', 'create', '--title', title, '--base', base, '--head', head, '--body-file', '-'], cwd, body);
+}
+
 /** Runs the user's own `gh`, so we never handle a GitHub token. */
 async function gh(args: string[], cwd: string, input = ''): Promise<GhResult> {
   const done = await run('gh', args, input, cwd);
