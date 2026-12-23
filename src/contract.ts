@@ -37,6 +37,8 @@ const DECISIONS = '<!-- provendone:decisions -->';
 const CONTRACT = /<!-- provendone:contract (\w+) -->/;
 const DONE = /\n## Done when\n([^]*?)(?=\n## |$)/;
 const ITEM_BOX = /^([-*] \[)([ xX])(?=\] )/gm;
+/** The proof line of an item a person must check, and the commit line `check` adds under it. */
+const PERSON_PROOF = /^(\s+Proof: a person checks: .+)(?:\n {2}Check commit: [0-9a-f]{7})?$/gm;
 const LOCK = /(\n## Lock\n[^]*?\n[-*] \[)([ xX])(\] Lock this feature)/;
 
 export function stage({ title, description }: Ticket): Stage {
@@ -58,20 +60,26 @@ export function stage({ title, description }: Ticket): Stage {
  * Finds the edit that ticked the box. Any change to the agreed text since then cancels the lock, whoever made it.
  */
 export function lockedBy(description: string, history: Edit[]): string | null {
-  return tickedBy(description, history, (d) => /[xX]/.test(LOCK.exec(split(d).contract ?? '')?.[2] ?? ''));
-}
-
-/** Who ticked this "Done when" item, or null if nobody ticked it for exactly this contract. */
-export function itemTickedBy(description: string, history: Edit[], index: number): string | null {
-  return tickedBy(description, history, (d) => readTicks(d)[index] === true);
-}
-
-function tickedBy(description: string, history: Edit[], isTicked: (description: string) => boolean): string | null {
   const agreed = agreedText(description);
   let editor: string | null = null;
   for (const edit of history) {
-    if (!isTicked(edit.description)) return editor;
+    if (!/[xX]/.test(LOCK.exec(split(edit.description).contract ?? '')?.[2] ?? '')) return editor;
     if (agreedText(edit.description) !== agreed) return null;
+    editor = edit.editor;
+  }
+  return null; // We never saw the box unticked, so we can't tell who ticked it.
+}
+
+/**
+ * Who ticked this "Done when" item for exactly this contract and commit, or null if nobody did. `history` is newest first.
+ * The version before the tick must already show the commit, so changing the commit line by hand never makes a tick count.
+ */
+export function itemTickedBy(description: string, history: Edit[], index: number, commit: string): string | null {
+  const agreed = agreedText(description);
+  let editor: string | null = null;
+  for (const edit of history) {
+    if (agreedText(edit.description) !== agreed || shownCommit(edit.description, index) !== shortCommit(commit)) return null;
+    if (readTicks(edit.description)[index] !== true) return editor;
     editor = edit.editor;
   }
   return null; // We never saw the box unticked, so we can't tell who ticked it.
@@ -108,17 +116,29 @@ export function withContract({ title, description }: Ticket, contract: Contract)
 }
 
 /** Which "Done when" items are ticked, in order. */
-export function readTicks(description: string): boolean[] {
+function readTicks(description: string): boolean[] {
   const section = DONE.exec(split(description).contract ?? '')?.[1] ?? '';
   return [...section.matchAll(ITEM_BOX)].map((box) => box[2] !== ' ');
 }
 
-export function withTicks(description: string, ticks: boolean[]): string {
+/** Ticks exactly these items, and shows the commit under each item a person must check. */
+export function withProgress(description: string, ticks: boolean[], commit: string): string {
   const { request, contract } = split(description);
   let index = 0;
-  const tick = (section: string) => section.replace(ITEM_BOX, (_, start: string) => start + (ticks[index++] ? 'x' : ' '));
-  return request + (contract ?? '').replace(DONE, tick);
+  const update = (section: string) =>
+    section
+      .replace(ITEM_BOX, (_, start: string) => start + (ticks[index++] ? 'x' : ' '))
+      .replace(PERSON_PROOF, `$1\n  Check commit: ${shortCommit(commit)}`);
+  return request + (contract ?? '').replace(DONE, update);
 }
+
+function shownCommit(description: string, index: number): string | null {
+  const block = doneBlocks(split(description).contract ?? '')[index] ?? '';
+  return /\n {2}Check commit: ([0-9a-f]{7})\s*$/.exec(block)?.[1] ?? null;
+}
+
+/** Always 7 characters. Git's own short form can grow with the repo, which would clear good ticks. */
+const shortCommit = (commit: string) => commit.slice(0, 7);
 
 export function withoutLock(description: string): string {
   return unix(description).replace(LOCK, '$1 $3');
@@ -134,18 +154,25 @@ function requestId(title: string, request: string): string {
   return createHash('sha256').update(JSON.stringify([title, request.trimEnd()])).digest('hex').slice(0, 16);
 }
 
-/** Everything a lock agrees to. Ticks inside the contract are progress, not part of the agreement. */
+/** Everything a lock agrees to. Ticks and commit lines inside the contract are progress, not part of the agreement. */
 function agreedText(description: string): string {
   const { request, contract } = split(description);
-  return request + (contract ?? '').replace(/^([-*] )\[[xX]\]/gm, '$1[ ]').trimEnd();
+  return request + withoutCommits(contract ?? '').replace(/^([-*] )\[[xX]\]/gm, '$1[ ]').trimEnd();
+}
+
+const withoutCommits = (contract: string) => contract.replace(PERSON_PROOF, '$1');
+
+/** The text of each "Done when" item, in order. */
+function doneBlocks(contract: string): string[] {
+  const section = DONE.exec(contract)?.[1] ?? '';
+  return section.split(/^(?=[-*] )/m).filter((b) => b.trim() !== '');
 }
 
 type DoneItems = { success: true; items: DoneItem[] } | { success: false; message: string };
 
 function readDoneItems(contract: string): DoneItems {
-  const section = DONE.exec(contract)?.[1] ?? '';
   const items: DoneItem[] = [];
-  for (const block of section.split(/^(?=[-*] )/m).filter((b) => b.trim() !== '')) {
+  for (const block of doneBlocks(withoutCommits(contract))) {
     const item = /^[-*] \[[ xX]\] (.+)\n\s+Proof: (?:`([^`\n]+)`|a person checks: (.+))\s*$/.exec(block);
     const [, what, command, steps] = item ?? [];
     if (what !== undefined && command !== undefined) items.push({ text: what, proof: { type: 'command', command } });

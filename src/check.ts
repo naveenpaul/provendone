@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { itemTickedBy, readTicks, withTicks, type DoneItem } from './contract.js';
+import { itemTickedBy, withProgress, type DoneItem } from './contract.js';
 import { fetchDefaultBranch, findWorkplace, gitWithoutHooks, type Workplace } from './git.js';
 import { readAccess, readHistory, replaceDescription } from './github.js';
 import { runLimited, turnOffLimits, turnOnLimits, type Place } from './limits.js';
@@ -23,7 +23,7 @@ export type CheckResult =
   | { type: 'not committed'; workplace: Workplace; files: string[] }
   | Failed;
 
-/** Runs the proof of every done item, and ticks the proven ones in the issue. */
+/** Runs the proof of every done item, ticks the proven ones in the issue, and clears every tick that doesn't count. */
 export async function check(number: number, cwd: string): Promise<CheckResult> {
   const locked = await readLockedTicket(number, cwd);
   if (locked.type === 'failed') return locked;
@@ -44,29 +44,28 @@ export async function check(number: number, cwd: string): Promise<CheckResult> {
   const main = await fetchDefaultBranch(cwd);
   if (!main.success) return failed(main.message);
 
-  const people = await readPeopleTicks(number, ticket.description, doneItems, cwd);
+  const people = await readPeopleTicks(number, ticket.description, doneItems, work.stdout, cwd);
   if (people.type === 'failed') return people;
   const checked = await checkItems(doneItems, people.names, { work: work.stdout, main: main.stdout }, cwd);
   if (checked.type === 'failed') return checked;
   const { items } = checked;
 
-  const before = readTicks(ticket.description);
-  const after = items.map(({ item, result }, index) => (item.proof.type === 'command' ? result.type === 'proven' : before[index] === true));
-  if (after.some((ticked, index) => ticked !== before[index])) {
-    const saved = await replaceDescription(number, ticket, withTicks(ticket.description, after), cwd);
+  const ticks = items.map(({ result }) => result.type === 'proven' || result.type === 'ticked by a person');
+  const after = withProgress(ticket.description, ticks, work.stdout);
+  if (after !== ticket.description) {
+    const saved = await replaceDescription(number, ticket, after, cwd);
     if (!saved.success) return failed(saved.message);
   }
-  const done = items.every(({ result }) => result.type === 'proven' || result.type === 'ticked by a person');
-  return { type: done ? 'all done' : 'not done', items };
+  return { type: ticks.every((ticked) => ticked) ? 'all done' : 'not done', items };
 }
 
-/** For each done item a person must check, who with write access ticked it, or null. */
-async function readPeopleTicks(number: number, description: string, doneItems: DoneItem[], cwd: string): Promise<{ type: 'read'; names: (string | null)[] } | Failed> {
+/** For each done item a person must check, who with write access ticked it for this commit, or null. */
+async function readPeopleTicks(number: number, description: string, doneItems: DoneItem[], commit: string, cwd: string): Promise<{ type: 'read'; names: (string | null)[] } | Failed> {
   const history = await readHistory(number, cwd);
   if (!history.success) return failed(history.message);
   const names: (string | null)[] = [];
   for (const [index, { proof }] of doneItems.entries()) {
-    const by = proof.type === 'human' ? itemTickedBy(description, history.edits, index) : null;
+    const by = proof.type === 'human' ? itemTickedBy(description, history.edits, index, commit) : null;
     const access = by === null ? null : await readAccess(by, cwd);
     if (access !== null && !access.success) return failed(access.message);
     names.push(access?.canWrite === true ? by : null);
