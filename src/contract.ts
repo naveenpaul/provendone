@@ -3,17 +3,16 @@ import { z } from 'zod';
 
 const text = z.string().trim().min(1);
 
+/** What the agent returns. In the ticket it is Markdown, which people can edit. */
 export const Contract = z.strictObject({
-  requirements: z
-    .array(z.strictObject({ text, source: z.enum(['human', 'code', 'assumed']) }))
-    .min(1),
+  requirements: z.array(z.strictObject({ text, source: z.enum(['human', 'code', 'assumed']) })).min(1),
   outOfScope: z.array(text),
   doneItems: z
     .array(
       z.strictObject({
         text,
         proof: z.discriminatedUnion('type', [
-          z.strictObject({ type: z.literal('command'), command: text }),
+          z.strictObject({ type: z.literal('command'), command: text.regex(/^[^`\r\n]+$/) }),
           z.strictObject({ type: z.literal('human'), steps: text }),
         ]),
       }),
@@ -21,22 +20,120 @@ export const Contract = z.strictObject({
     .min(1),
 });
 export type Contract = z.infer<typeof Contract>;
+export type DoneItem = Contract['doneItems'][number];
 
 export type Ticket = { title: string; description: string };
+/** One saved version of the description. */
+export type Edit = { editor: string; description: string };
 
-/** Changes when the ticket or any part of the contract changes, so an old approval stops counting. */
-export function contractId(ticket: Ticket, contract: Contract): string {
-  // Arrays, not objects, so key order can't affect the hash.
-  const canonical = JSON.stringify([
-    ticket.title,
-    ticket.description,
-    contract.requirements.map((r) => [r.text, r.source]),
-    contract.outOfScope,
-    contract.doneItems.map(({ text, proof }) => [
-      text,
-      proof.type,
-      proof.type === 'command' ? proof.command : proof.steps,
-    ]),
-  ]);
-  return createHash('sha256').update(canonical).digest('hex').slice(0, 16);
+export type Stage =
+  | { type: 'deciding'; open: number }
+  | { type: 'needs contract' }
+  | { type: 'broken contract'; message: string }
+  | { type: 'unlocked' }
+  | { type: 'ticked'; doneItems: DoneItem[] }; // Only a lock once `lockedBy` confirms who ticked it.
+
+const DECISIONS = '<!-- provendone:decisions -->';
+const CONTRACT = /<!-- provendone:contract (\w+) -->/;
+const LOCK = /(\n## Lock\n[^]*?\n[-*] \[)([ xX])(\] Lock this feature)/;
+
+export function stage({ title, description }: Ticket): Stage {
+  const { request, contract } = split(description);
+  const open = (request.split(DECISIONS)[1] ?? '').match(/^\s*[-*] \[ \]/gm)?.length ?? 0;
+  if (open > 0) return { type: 'deciding', open };
+  // A contract written for an older title or request no longer applies.
+  if (contract === null || CONTRACT.exec(contract)?.[1] !== requestId(title, request)) return { type: 'needs contract' };
+
+  const items = readDoneItems(contract);
+  if (!items.success) return { type: 'broken contract', message: items.message };
+  const lock = LOCK.exec(contract);
+  if (lock === null) return { type: 'broken contract', message: 'The "Lock this feature" checkbox is missing.' };
+  return lock[2] === ' ' ? { type: 'unlocked' } : { type: 'ticked', doneItems: items.items };
 }
+
+/**
+ * Who locked exactly this text, or null if nobody did. `history` is newest first.
+ * Finds the edit that ticked the box. Any change to the agreed text since then cancels the lock, whoever made it.
+ */
+export function lockedBy(description: string, history: Edit[]): string | null {
+  const agreed = agreedText(description);
+  let editor: string | null = null;
+  for (const edit of history) {
+    const contract = split(edit.description).contract ?? '';
+    const ticked = /[xX]/.test(LOCK.exec(contract)?.[2] ?? '');
+    if (!ticked) return editor;
+    if (agreedText(edit.description) !== agreed) return null;
+    editor = edit.editor;
+  }
+  return null; // We never saw the box unticked, so we can't tell who ticked it.
+}
+
+export function withDecisions(description: string, decisions: { instruction: string; why: string }[]): string {
+  const request = split(description).request.trimEnd();
+  const heading = `\n\n${DECISIONS}\n## To decide\n\nTick to agree. To change one, edit the line, then tick it.\n`;
+  const list = decisions.map((d) => `- [ ] ${line(d.instruction)}\n  Why: ${line(d.why)}`).join('\n');
+  return `${request}${request.includes(DECISIONS) ? '' : heading}\n${list}\n`;
+}
+
+export function withContract({ title, description }: Ticket, contract: Contract): string {
+  const request = split(description).request.trimEnd();
+  const bullets = (items: string[]) => items.map((item) => `- ${item}`).join('\n');
+  const assumed = contract.requirements.filter((r) => r.source === 'assumed').map((r) => line(r.text));
+  const known = contract.requirements
+    .filter((r) => r.source !== 'assumed')
+    .map((r) => line(r.text) + (r.source === 'code' ? ' (from the code)' : ''));
+  const done = contract.doneItems.map(({ text, proof }) => {
+    const how = proof.type === 'command' ? `\`${proof.command}\`` : `a person checks: ${line(proof.steps)}`;
+    return `- [ ] ${line(text)}\n  Proof: ${how}`;
+  });
+
+  return [
+    request,
+    `<!-- provendone:contract ${requestId(title, request)} -->`,
+    ...(known.length === 0 ? [] : [`## What we'll build\n\n${bullets(known)}`]),
+    ...(contract.outOfScope.length === 0 ? [] : [`## Not included\n\n${bullets(contract.outOfScope.map(line))}`]),
+    `## Done when\n\n${done.join('\n')}`,
+    ...(assumed.length === 0 ? [] : [`## Assumptions\n\nNobody asked for these. The agent filled the gaps, and locking accepts them too.\n\n${bullets(assumed)}`]),
+    '## Lock\n\nTick this to agree to everything above. Editing anything above cancels it.\n\n- [ ] Lock this feature\n',
+  ].join('\n\n');
+}
+
+export function withoutLock(description: string): string {
+  return unix(description).replace(LOCK, '$1 $3');
+}
+
+function split(description: string): { request: string; contract: string | null } {
+  const all = unix(description);
+  const start = all.search(CONTRACT);
+  return start === -1 ? { request: all, contract: null } : { request: all.slice(0, start), contract: all.slice(start) };
+}
+
+function requestId(title: string, request: string): string {
+  return createHash('sha256').update(JSON.stringify([title, request.trimEnd()])).digest('hex').slice(0, 16);
+}
+
+/** Everything a lock agrees to. Ticks inside the contract are progress, not part of the agreement. */
+function agreedText(description: string): string {
+  const { request, contract } = split(description);
+  return request + (contract ?? '').replace(/^([-*] )\[[xX]\]/gm, '$1[ ]').trimEnd();
+}
+
+type DoneItems = { success: true; items: DoneItem[] } | { success: false; message: string };
+
+function readDoneItems(contract: string): DoneItems {
+  const section = /\n## Done when\n([^]*?)(?=\n## |$)/.exec(contract)?.[1] ?? '';
+  const items: DoneItem[] = [];
+  for (const block of section.split(/^(?=[-*] )/m).filter((b) => b.trim() !== '')) {
+    const item = /^[-*] \[[ xX]\] (.+)\n\s+Proof: (?:`([^`\n]+)`|a person checks: (.+))\s*$/.exec(block);
+    const [, what, command, steps] = item ?? [];
+    if (what !== undefined && command !== undefined) items.push({ text: what, proof: { type: 'command', command } });
+    else if (what !== undefined && steps !== undefined) items.push({ text: what, proof: { type: 'human', steps } });
+    else return { success: false, message: `This "Done when" item has no proof we can read: ${block.trim().split('\n')[0]}` };
+  }
+  return items.length > 0 ? { success: true, items } : { success: false, message: 'There are no "Done when" items.' };
+}
+
+/** GitHub's editor saves Windows line endings. */
+const unix = (value: string) => value.replaceAll('\r\n', '\n');
+/** One line, so agent text can't add its own boxes or headings. The zero-width space stops it notifying people. */
+const line = (value: string) => value.replace(/\s+/g, ' ').replaceAll('@', '@\u200b');
