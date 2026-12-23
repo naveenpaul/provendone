@@ -1,7 +1,8 @@
 import { mkdtemp, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { z } from 'zod';
+import { limitedEnv, NODE_FOLDER, REGISTRY } from './limits.js';
 import { run } from './run.js';
 
 const Output = z.object({
@@ -49,24 +50,19 @@ export async function buildWithClaude<T>(question: Question<T>): Promise<Answer<
       autoAllowBashIfSandboxed: true,
       filesystem: {
         denyRead: ['~'],
-        allowRead: [cwd, dirname(dirname(process.execPath))], // Node may be installed in the home folder.
+        allowRead: [cwd, NODE_FOLDER],
         allowWrite: [caches],
         denyWrite: [join(cwd, '.git')], // Changing it could make our own git run the agent's code.
       },
-      network: { strictAllowlist: true, allowedDomains: ['registry.npmjs.org'] },
+      network: { strictAllowlist: true, allowedDomains: [REGISTRY] },
       credentials: {
         envVars: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'].map((name) => ({ name, mode: 'deny' })),
       },
     },
     permissions: { deny: [`Edit(/${join(cwd, '.git')})`] }, // Two slashes mean an absolute path here.
   };
-  // Only what Claude Code needs, so no other token in the environment reaches the agent.
-  const kept = Object.entries(process.env).filter(([name]) => /^(PATH|HOME|USER|SHELL|LANG|LC_\w+|TERM|ANTHROPIC_\w+|CLAUDE_\w+)$/.test(name));
-  const env = {
-    ...Object.fromEntries(kept),
-    npm_config_cache: join(caches, 'npm'),
-    npm_config_store_dir: join(caches, 'pnpm'),
-  };
+  const own = Object.entries(process.env).filter(([name]) => /^(ANTHROPIC|CLAUDE)_\w+$/.test(name));
+  const env = { ...limitedEnv(caches), ...Object.fromEntries(own) };
   const args = [
     '--tools', 'Bash,Read,Edit,Write,Grep,Glob',
     '--allowedTools', 'Bash,Edit,Write',

@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { build } from './build.js';
+import { check, type ItemResult } from './check.js';
 import { clarify } from './clarify.js';
 import type { Workplace } from './git.js';
 
 const USAGE = `Usage:
   provendone clarify <issue number>  Move the issue one step closer to a locked contract. Run it again after each step
-  provendone build <issue number>    Let the agent build a locked contract in its own folder and branch`;
+  provendone build <issue number>    Let the agent build a locked contract in its own folder and branch
+  provendone check <issue number>    Run the proof of every done item, and tick the proven ones in the issue`;
 
 const [command, issue = ''] = process.argv.slice(2);
 if (!/^\d+$/.test(issue)) fail(USAGE, 2);
@@ -15,6 +17,9 @@ switch (command) {
     break;
   case 'build':
     await runBuild();
+    break;
+  case 'check':
+    await runCheck();
     break;
   default:
     fail(USAGE, 2);
@@ -59,6 +64,43 @@ async function runBuild(): Promise<void> {
       fail(`Issue #${issue} already has work, so nothing was changed.${where(result.workplace)}${howToRemove(result.workplace)}`);
     case 'failed':
       fail(result.message);
+  }
+}
+
+async function runCheck(): Promise<void> {
+  console.log('Checking. This can take a while.');
+  const result = await check(Number(issue), process.cwd());
+  switch (result.type) {
+    case 'all done':
+    case 'not done': {
+      for (const { item, result: found } of result.items) {
+        const { proof } = item;
+        const how = proof.type === 'command' ? `Proof: ${proof.command}` : `A person checks: ${proof.steps}`;
+        console.log(`\n${item.text}\n  ${how}\n  Result: ${describe(found)}`);
+      }
+      if (result.type === 'not done') fail(`\nNot everything in issue #${issue} is proven.`);
+      console.log(`\nEverything in issue #${issue} is proven.`);
+      break;
+    }
+    case 'not committed':
+      fail(`Commit these files first. No proof was run.\n${result.files.map((file) => `  ${file}`).join('\n')}\n${where(result.workplace)}`);
+    case 'failed':
+      fail(result.message);
+  }
+}
+
+function describe(result: ItemResult): string {
+  switch (result.type) {
+    case 'proven':
+      return 'proven';
+    case 'passes without the change':
+      return 'not proven: passes without the change';
+    case 'fails':
+      return 'not proven: fails';
+    case 'ticked by a person':
+      return `ticked by ${result.by}`;
+    case 'waiting for a person':
+      return 'waiting for a person';
   }
 }
 

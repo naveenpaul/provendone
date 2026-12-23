@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -10,6 +10,9 @@ const asWork = (a: unknown) =>
 
 type State = { title: string; edits: { editor: string; body: string }[] }; // Newest first, like GitHub.
 export type Run = { status: number | null; stdout: string; stderr: string };
+
+/** Your own git settings can't change the results, and a sandbox may hide them. */
+const GIT_ENV = { GIT_CONFIG_GLOBAL: '/dev/null' };
 
 /** A copy of the shop repo with one issue, #7, behind a fake `gh`. "owner" can write, "stranger" can't. */
 export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 'fake') {
@@ -41,6 +44,10 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
       fs.writeFileSync(at('issue.json'), JSON.stringify(issue));
     } else { console.error('unexpected: ' + args.join(' ')); process.exit(1); }`);
   if (claude === 'fake') {
+    symlinkSync(process.execPath, path('node'));
+    program('npm', `
+      if (fs.readFileSync('package-lock.json', 'utf8').includes('made-up-missing')) { console.error('404: made-up-missing'); process.exit(1); }
+      fs.mkdirSync('node_modules');`);
     program('claude', `
       if (process.argv[2] === '--version') { console.log(fs.readFileSync(at('version'), 'utf8')); process.exit(); }
       fs.appendFileSync(at('prompts.txt'), fs.readFileSync(0, 'utf8'));
@@ -57,7 +64,7 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
   }
 
   /** Makes the folder a git repo whose `origin` is a local copy of GitHub. */
-  const git = (args: string[], cwd = repo) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const git = (args: string[], cwd = repo) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, env: { ...process.env, ...GIT_ENV }, encoding: 'utf8', stdio: 'pipe' }).trim();
   const startGit = () => {
     git(['init', '-q', '-b', 'main']);
     git(['add', '-A']);
@@ -80,8 +87,8 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
         a === 'usage limit' ? { is_error: true, session_id: 's', result: 'usage limit reached' } : { is_error: false, session_id: 's', ...asWork(a) });
       writeFileSync(path('answers.json'), JSON.stringify(outputs));
       return new Promise((done) => {
-        const env = { ...process.env, PATH: claude === 'fake' ? `${dir}:/usr/bin:/bin` : `${dir}:${process.env['PATH']}` };
-        const child = spawn(process.execPath, [resolve('dist/src/cli.js'), ...args], { cwd: repo, env });
+        const env = { ...process.env, ...GIT_ENV, PROVENDONE_TEST_DIR: dir, PATH: claude === 'fake' ? `${dir}:/usr/bin:/bin` : `${dir}:${process.env['PATH']}` };
+        const child = spawn(process.execPath, [...(claude === 'fake' ? ['--import', resolve('dist/test/fake-limits.js')] : []), resolve('dist/src/cli.js'), ...args], { cwd: repo, env });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (chunk) => (stdout += chunk));
@@ -96,6 +103,9 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     },
     rename: (title: string) => write({ ...read(), title }),
     prompts: () => (existsSync(path('prompts.txt')) ? readFileSync(path('prompts.txt'), 'utf8') : ''),
+    /** Every command that ran under the stand-in limits, one per line. */
+    ran: () => (existsSync(path('ran.txt')) ? readFileSync(path('ran.txt'), 'utf8') : ''),
+    breakLimits: () => writeFileSync(path('no-limits'), ''),
     editMeanwhile: () => writeFileSync(path('edit-meanwhile'), ''),
   };
 }

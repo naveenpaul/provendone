@@ -35,6 +35,8 @@ export type Stage =
 
 const DECISIONS = '<!-- provendone:decisions -->';
 const CONTRACT = /<!-- provendone:contract (\w+) -->/;
+const DONE = /\n## Done when\n([^]*?)(?=\n## |$)/;
+const ITEM_BOX = /^([-*] \[)([ xX])(?=\] )/gm;
 const LOCK = /(\n## Lock\n[^]*?\n[-*] \[)([ xX])(\] Lock this feature)/;
 
 export function stage({ title, description }: Ticket): Stage {
@@ -56,12 +58,19 @@ export function stage({ title, description }: Ticket): Stage {
  * Finds the edit that ticked the box. Any change to the agreed text since then cancels the lock, whoever made it.
  */
 export function lockedBy(description: string, history: Edit[]): string | null {
+  return tickedBy(description, history, (d) => /[xX]/.test(LOCK.exec(split(d).contract ?? '')?.[2] ?? ''));
+}
+
+/** Who ticked this "Done when" item, or null if nobody ticked it for exactly this contract. */
+export function itemTickedBy(description: string, history: Edit[], index: number): string | null {
+  return tickedBy(description, history, (d) => readTicks(d)[index] === true);
+}
+
+function tickedBy(description: string, history: Edit[], isTicked: (description: string) => boolean): string | null {
   const agreed = agreedText(description);
   let editor: string | null = null;
   for (const edit of history) {
-    const contract = split(edit.description).contract ?? '';
-    const ticked = /[xX]/.test(LOCK.exec(contract)?.[2] ?? '');
-    if (!ticked) return editor;
+    if (!isTicked(edit.description)) return editor;
     if (agreedText(edit.description) !== agreed) return null;
     editor = edit.editor;
   }
@@ -98,6 +107,19 @@ export function withContract({ title, description }: Ticket, contract: Contract)
   ].join('\n\n');
 }
 
+/** Which "Done when" items are ticked, in order. */
+export function readTicks(description: string): boolean[] {
+  const section = DONE.exec(split(description).contract ?? '')?.[1] ?? '';
+  return [...section.matchAll(ITEM_BOX)].map((box) => box[2] !== ' ');
+}
+
+export function withTicks(description: string, ticks: boolean[]): string {
+  const { request, contract } = split(description);
+  let index = 0;
+  const tick = (section: string) => section.replace(ITEM_BOX, (_, start: string) => start + (ticks[index++] ? 'x' : ' '));
+  return request + (contract ?? '').replace(DONE, tick);
+}
+
 export function withoutLock(description: string): string {
   return unix(description).replace(LOCK, '$1 $3');
 }
@@ -121,7 +143,7 @@ function agreedText(description: string): string {
 type DoneItems = { success: true; items: DoneItem[] } | { success: false; message: string };
 
 function readDoneItems(contract: string): DoneItems {
-  const section = /\n## Done when\n([^]*?)(?=\n## |$)/.exec(contract)?.[1] ?? '';
+  const section = DONE.exec(contract)?.[1] ?? '';
   const items: DoneItem[] = [];
   for (const block of section.split(/^(?=[-*] )/m).filter((b) => b.trim() !== '')) {
     const item = /^[-*] \[[ xX]\] (.+)\n\s+Proof: (?:`([^`\n]+)`|a person checks: (.+))\s*$/.exec(block);

@@ -14,10 +14,11 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc",
-    "test": "pnpm build && node --test dist/test/contract.test.js dist/test/clarify.test.js dist/test/build.test.js",
+    "test": "pnpm build && node --test dist/test/contract.test.js dist/test/clarify.test.js dist/test/build.test.js dist/test/check.test.js",
     "test:e2e": "pnpm build && node --test dist/test/e2e.test.js"
   },
   "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "^0.0.78",
     "zod": "^4.6.7"
   },
   "devDependencies": {
