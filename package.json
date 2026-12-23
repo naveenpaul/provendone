@@ -14,7 +14,7 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc",
-    "test": "pnpm build && node --test dist/test/contract.test.js dist/test/clarify.test.js",
+    "test": "pnpm build && node --test dist/test/contract.test.js dist/test/clarify.test.js dist/test/build.test.js",
     "test:e2e": "pnpm build && node --test dist/test/e2e.test.js"
   },
   "dependencies": {

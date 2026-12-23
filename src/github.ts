@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process';
 import { z } from 'zod';
 import type { Edit, Ticket } from './contract.js';
+import { run } from './run.js';
 
 const Issue = z.object({ title: z.string(), body: z.string() });
 
@@ -61,17 +61,13 @@ export async function readAccess(login: string, cwd: string): Promise<AccessResu
   return { success: false, message: `Could not check what access ${login} has: ${permission.message}` };
 }
 
+export function readDefaultBranch(cwd: string): Promise<GhResult> {
+  return gh(['repo', 'view', '--json', 'defaultBranchRef', '--jq', '.defaultBranchRef.name'], cwd);
+}
+
 /** Runs the user's own `gh`, so we never handle a GitHub token. */
-function gh(args: string[], cwd: string, input = ''): Promise<GhResult> {
-  return new Promise((resolve) => {
-    const child = spawn('gh', args, { cwd });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
-    child.on('error', (error) => resolve({ success: false, message: `Could not start gh: ${error.message}` }));
-    child.on('close', (code) => resolve(code === 0 ? { success: true, stdout } : { success: false, message: stderr.trim() }));
-    child.stdin.on('error', () => {}); // 'close' reports an early exit.
-    child.stdin.end(input);
-  });
+async function gh(args: string[], cwd: string, input = ''): Promise<GhResult> {
+  const done = await run('gh', args, input, cwd);
+  if (!done.success) return done;
+  return done.code === 0 ? { success: true, stdout: done.stdout } : { success: false, message: done.stderr.trim() };
 }

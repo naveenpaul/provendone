@@ -1,29 +1,36 @@
-import { spawn } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+
+/** An answer from the agent, plus the files it writes first. */
+export type Work = { files: Record<string, string>; answer: unknown };
+const asWork = (a: unknown) =>
+  typeof a === 'object' && a !== null && 'files' in a && 'answer' in a ? { files: a.files, structured_output: a.answer } : { structured_output: a };
 
 type State = { title: string; edits: { editor: string; body: string }[] }; // Newest first, like GitHub.
 export type Run = { status: number | null; stdout: string; stderr: string };
 
 /** A copy of the shop repo with one issue, #7, behind a fake `gh`. "owner" can write, "stranger" can't. */
 export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 'fake') {
-  const dir = mkdtempSync(join(tmpdir(), 'provendone-'));
-  cpSync(resolve('test/fixtures/shop'), dir, { recursive: true });
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'provendone-'))); // Fake programs and their state.
+  const repo = join(dir, 'shop');
+  cpSync(resolve('test/fixtures/shop'), repo, { recursive: true });
   const path = (name: string) => join(dir, name);
   const program = (name: string, code: string) => {
-    writeFileSync(path(name), `#!${process.execPath}\nconst fs = require('node:fs');\n${code}`);
+    writeFileSync(path(name), `#!${process.execPath}\nconst fs = require('node:fs');\nconst at = (name) => ${JSON.stringify(dir)} + '/' + name;\n${code}`);
     chmodSync(path(name), 0o755);
   };
   const read = () => JSON.parse(readFileSync(path('issue.json'), 'utf8')) as State;
   const write = (state: State) => writeFileSync(path('issue.json'), JSON.stringify(state));
   write({ title, edits: [{ editor: 'owner', body }] });
 
-  writeFileSync(path('package.json'), '{ "name": "shop", "private": true, "scripts": { "test": "node --test" } }');
+  writeFileSync(join(repo, 'package.json'), '{ "name": "shop", "private": true, "scripts": { "test": "node --test" } }');
   program('gh', `
     const args = process.argv.slice(2);
-    const issue = JSON.parse(fs.readFileSync('issue.json', 'utf8'));
-    if (args[1] === 'graphql') {
+    const issue = JSON.parse(fs.readFileSync(at('issue.json'), 'utf8'));
+    if (args[0] === 'repo') console.log('main');
+    else if (args[1] === 'graphql') {
       const nodes = issue.edits.map((e) => ({ editor: { login: e.editor }, diff: e.body }));
       console.log(JSON.stringify({ data: { repository: { issue: { userContentEdits: { nodes } } } } }));
     } else if (args[0] === 'api') console.log(args[1].includes('/owner/') ? 'admin' : 'read');
@@ -31,30 +38,50 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     else if (args[1] === 'view') console.log(JSON.stringify({ title: issue.title, body: issue.edits[0].body }));
     else if (args[1] === 'edit') {
       issue.edits.unshift({ editor: 'owner', body: fs.readFileSync(0, 'utf8') });
-      fs.writeFileSync('issue.json', JSON.stringify(issue));
+      fs.writeFileSync(at('issue.json'), JSON.stringify(issue));
     } else { console.error('unexpected: ' + args.join(' ')); process.exit(1); }`);
   if (claude === 'fake') {
     program('claude', `
-      fs.appendFileSync('prompts.txt', fs.readFileSync(0, 'utf8'));
-      if (fs.existsSync('edit-meanwhile')) {
-        const issue = JSON.parse(fs.readFileSync('issue.json', 'utf8'));
+      if (process.argv[2] === '--version') { console.log(fs.readFileSync(at('version'), 'utf8')); process.exit(); }
+      fs.appendFileSync(at('prompts.txt'), fs.readFileSync(0, 'utf8'));
+      if (fs.existsSync(at('edit-meanwhile'))) {
+        const issue = JSON.parse(fs.readFileSync(at('issue.json'), 'utf8'));
         issue.edits.unshift({ editor: 'owner', body: issue.edits[0].body + ' Edited.' });
-        fs.writeFileSync('issue.json', JSON.stringify(issue));
+        fs.writeFileSync(at('issue.json'), JSON.stringify(issue));
       }
-      const answers = JSON.parse(fs.readFileSync('answers.json', 'utf8'));
-      console.log(JSON.stringify(answers.shift()));
-      fs.writeFileSync('answers.json', JSON.stringify(answers));`);
+      const answers = JSON.parse(fs.readFileSync(at('answers.json'), 'utf8'));
+      const { files = {}, ...answer } = answers.shift();
+      for (const [name, text] of Object.entries(files)) fs.writeFileSync(name, text);
+      console.log(JSON.stringify(answer));
+      fs.writeFileSync(at('answers.json'), JSON.stringify(answers));`);
   }
 
+  /** Makes the folder a git repo whose `origin` is a local copy of GitHub. */
+  const git = (args: string[], cwd = repo) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const startGit = () => {
+    git(['init', '-q', '-b', 'main']);
+    git(['add', '-A']);
+    git(['commit', '-qm', 'start']);
+    git(['clone', '-q', '--bare', repo, path('github.git')]);
+    git(['remote', 'add', 'origin', path('github.git')]);
+  };
+  const setVersion = (version: string) => writeFileSync(path('version'), version);
+  setVersion('2.1.357 (Claude Code)');
+
   return {
+    repo,
+    workplace: `${repo}-issue-7`,
+    git,
+    startGit,
+    setVersion,
     /** `answers` are what the fake Claude Code returns, in order. */
     run(args: string[], answers: unknown[] = []): Promise<Run> {
       const outputs = answers.map((a) =>
-        a === 'usage limit' ? { is_error: true, session_id: 's', result: 'usage limit reached' } : { is_error: false, session_id: 's', structured_output: a });
+        a === 'usage limit' ? { is_error: true, session_id: 's', result: 'usage limit reached' } : { is_error: false, session_id: 's', ...asWork(a) });
       writeFileSync(path('answers.json'), JSON.stringify(outputs));
       return new Promise((done) => {
-        const env = { ...process.env, PATH: claude === 'fake' ? dir : `${dir}:${process.env['PATH']}` };
-        const child = spawn(process.execPath, [resolve('dist/src/cli.js'), ...args], { cwd: dir, env });
+        const env = { ...process.env, PATH: claude === 'fake' ? `${dir}:/usr/bin:/bin` : `${dir}:${process.env['PATH']}` };
+        const child = spawn(process.execPath, [resolve('dist/src/cli.js'), ...args], { cwd: repo, env });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (chunk) => (stdout += chunk));

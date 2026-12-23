@@ -14,7 +14,9 @@ ProvenDone will be a command-line tool that works with CLI coding agents, starti
 2. Once everything is decided, it writes the contract: what we'll build, what "done" means with a proof for each item, and what the agent assumed.
 3. A person ticks **Lock this feature**. Any later change to the agreement cancels the lock.
 
-Run it again after each step. It only counts a lock from someone with write access, and it never reads comments.
+`provendone build <issue number>` then lets Claude Code build the locked contract in its own folder and branch, next to your repo. The agent runs in Claude Code's sandbox: it can only change that folder, can't read the rest of your home folder or your logins, can't push, and can only reach the npm registry. The sandbox lowers the risk, but it isn't a guarantee, so review the changes before you commit them.
+
+Run `clarify` again after each step. It only counts a lock from someone with write access, and it never reads comments.
 
 It needs Node 20, [`gh`](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), all logged in as you. To try it:
 
