@@ -1,30 +1,49 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
+import { clarify } from './clarify.js';
 import { askClaude } from './claude.js';
 import { Contract, contractId, type Ticket } from './contract.js';
 import { readIssue } from './github.js';
 
-const [command, source] = process.argv.slice(2);
-if (command !== 'draft' || source === undefined) {
-  console.error('Usage: provendone draft <issue number | ticket.md>\nIn a file, the first line is the title and the rest is the description.');
-  process.exit(2);
+const USAGE = `Usage:
+  provendone clarify <issue number>            Post the open questions on the issue
+  provendone draft <issue number | ticket.md>  Print a contract. In a file, the first line is the title`;
+
+const [command, source = ''] = process.argv.slice(2);
+const isIssue = /^\d+$/.test(source);
+
+if (command === 'clarify' && isIssue) {
+  const result = await clarify(Number(source), process.cwd());
+  switch (result.type) {
+    case 'asked':
+      console.log(`Questions posted: ${result.url}`);
+      break;
+    case 'waiting':
+      console.log('Waiting for a reply to the last questions.');
+      break;
+    case 'nothing to ask':
+      console.log('Nothing important is open.');
+      break;
+    case 'failed':
+      fail(result.message);
+  }
+} else if (command === 'draft' && source !== '') {
+  const ticket = isIssue ? await ticketFromIssue(Number(source)) : await ticketFromFile(source);
+  const answer = await askClaude({ prompt: draftPrompt(ticket), schema: Contract, cwd: process.cwd() });
+  if (!answer.success) fail(answer.message);
+  console.log(JSON.stringify({ id: contractId(ticket, answer.value), ...answer.value }, null, 2));
+} else {
+  fail(USAGE, 2);
 }
 
-const ticket = /^\d+$/.test(source) ? await ticketFromIssue(Number(source)) : await ticketFromFile(source);
-
-const answer = await askClaude({ prompt: draftPrompt(ticket), schema: Contract, cwd: process.cwd() });
-if (!answer.success) {
-  console.error(answer.message);
-  process.exit(1);
+function fail(message: string, code = 1): never {
+  console.error(message);
+  process.exit(code);
 }
-console.log(JSON.stringify({ id: contractId(ticket, answer.value), ...answer.value }, null, 2));
 
 async function ticketFromIssue(number: number): Promise<Ticket> {
   const issue = await readIssue(number, process.cwd());
-  if (!issue.success) {
-    console.error(issue.message);
-    process.exit(1);
-  }
+  if (!issue.success) fail(issue.message);
   return issue.ticket;
 }
 

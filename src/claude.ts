@@ -5,7 +5,7 @@ const Output = z.object({
   is_error: z.boolean(),
   session_id: z.string(),
   result: z.string().optional(),
-  structured_output: z.unknown(),
+  structured_output: z.unknown().optional(), // Missing when is_error is true.
 });
 
 export type Answer<T> =
