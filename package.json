@@ -1,0 +1,27 @@
+{
+  "name": "provendone",
+  "version": "0.0.0",
+  "private": true,
+  "description": "No feature PR until done is written down, approved and proven.",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "provendone": "dist/src/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "tsc && node --test dist/test/contract.test.js",
+    "test:e2e": "tsc && node --test dist/test/e2e.test.js"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^7.1.2"
+  }
+}
