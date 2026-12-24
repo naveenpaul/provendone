@@ -1,7 +1,6 @@
 {
   "name": "provendone",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "No feature PR until done is written down, approved and proven.",
   "license": "MIT",
   "type": "module",
@@ -12,9 +11,13 @@
   "bin": {
     "provendone": "dist/src/cli.js"
   },
+  "files": [
+    "dist/src"
+  ],
   "scripts": {
     "build": "rm -rf dist && tsc",
-    "test": "pnpm build && node --test dist/test/contract.test.js dist/test/added-tests.test.js dist/test/clarify.test.js dist/test/build.test.js dist/test/check.test.js dist/test/pr.test.js dist/test/gate.test.js",
+    "prepare": "test -x node_modules/.bin/tsc || npm install --global=false --ignore-scripts && npm run build",
+    "test": "pnpm build && node --test dist/test/contract.test.js dist/test/added-tests.test.js dist/test/clarify.test.js dist/test/build.test.js dist/test/check.test.js dist/test/pr.test.js dist/test/gate.test.js dist/test/install.test.js",
     "test:e2e": "pnpm build && node --test dist/test/e2e.test.js"
   },
   "dependencies": {

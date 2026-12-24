@@ -24,22 +24,11 @@ export function askClaude<T>(question: Question<T> & { resume?: string }): Promi
   return claude(question, ['--tools', 'Read,Grep,Glob', ...resume], process.env);
 }
 
-/** The version these limits were tested on. An older one could silently ignore a setting it doesn't know. */
-const SANDBOX_TESTED = [2, 1, 357] as const;
-
 /**
  * Lets Claude Code change files and run commands in `cwd` only.
  * It can't read the rest of the home folder or saved logins, and can only reach the package registry.
  */
 export async function buildWithClaude<T>(question: Question<T>): Promise<Answer<T>> {
-  const version = await run('claude', ['--version'], '', question.cwd);
-  if (!version.success) return version;
-  const [major = 0, minor = 0, patch = 0] = (version.stdout.match(/\d+/g) ?? []).map(Number);
-  const [a, b, c] = SANDBOX_TESTED;
-  if (major < a || (major === a && (minor < b || (minor === b && patch < c)))) {
-    return { success: false, message: `Claude Code ${SANDBOX_TESTED.join('.')} or newer is needed to limit what the agent can do. You have ${version.stdout.trim() || 'an unknown version'}.` };
-  }
-
   const cwd = await realpath(question.cwd);
   const caches = await realpath(await mkdtemp(join(tmpdir(), 'provendone-'))); // The usual ones are in the home folder.
   const settings = {

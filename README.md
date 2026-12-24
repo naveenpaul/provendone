@@ -6,6 +6,34 @@ ProvenDone will be a command-line tool that works with CLI coding agents, starti
 
 **Status:** early development. Not on npm yet.
 
+## Install
+
+You need a Mac or Linux. Windows isn't supported yet: use [WSL](https://learn.microsoft.com/windows/wsl/install), which runs Linux inside Windows.
+
+**From GitHub. This works today:**
+
+```sh
+npm install --global --allow-git=root --install-links github:naveenpaul/provendone
+```
+
+Newer versions of npm need `--allow-git=root` to install from GitHub, and older ones need `--install-links` to do it correctly. To update later, run `npm uninstall --global provendone` first, then install again.
+
+**From npm. This works only once the owner has published the package:**
+
+```sh
+npm install --global provendone
+```
+
+You also need:
+
+- [Node](https://nodejs.org) 20 or newer, which includes npm
+- [Git](https://git-scm.com/downloads)
+- [`gh`](https://cli.github.com), logged in as you: `gh auth login`
+- [Claude Code](https://claude.com/claude-code), logged in as you, for `clarify` and `build`. `build` needs version 2.1.357 or newer
+- On Linux, `bubblewrap`, `socat` and `ripgrep`, for example: `sudo apt-get install bubblewrap socat ripgrep`
+
+If something is missing or too old, `provendone` says what it is and how to get it, before it does anything. To see all commands, run `provendone`. To start, open a terminal in your own repo and run `provendone clarify 12`, with the number of one of its issues.
+
 ## What works today
 
 `provendone clarify <issue number>` takes a GitHub issue from a rough idea to a locked contract, all inside the issue itself:
@@ -44,14 +72,6 @@ On GitHub, whoever opened an issue can always edit it. ProvenDone only lets peop
 - **Deleting the locked text blocks the PR.** GitHub lets an issue's author delete old versions from its edit history, so an outsider can still cause a block this way. ProvenDone never guesses the text. Someone with write access must lock the issue again or, if it is finished, add the label `retired`.
 
 Run `clarify` again after each step. It only counts a lock from someone with write access, and it never reads comments.
-
-It needs Node 20, [`gh`](https://cli.github.com) and [Claude Code](https://claude.com/claude-code), all logged in as you. To try it:
-
-```bash
-git clone https://github.com/naveenpaul/provendone && cd provendone
-pnpm install && pnpm build
-cd /path/to/your/repo && node /path/to/provendone/dist/src/cli.js clarify 12
-```
 
 ## Block merging without proof
 
