@@ -30,11 +30,19 @@ const OLD_TEST = OLD_TESTS[PRICE_TEST];
 const CHANGED_TEST = OLD_TEST.replace('price(1), 100', 'price(1), price(1)');
 const BROKEN = `Finished issue #5 no longer works:\n\n${shown(PRICE, 'not proven: fails')}`;
 
+const ADD_AGAIN = 'It must be added after the latest commit, so if it is already there, remove it and add it again.';
+const ALL_PROVEN = `All proven. Waiting for someone with write access to add the label 'test changes approved' on the PR page. ${ADD_AGAIN}`;
+const RERUN = 'Open this check from the PR page and choose "Re-run jobs".';
+
 /** The gate must block only because a person hasn't agreed to these changed tests yet. */
 async function waitsForApproval(repo: Repo, ...tests: string[]) {
+  await waitsFor(repo, ALL_PROVEN, ...tests);
+}
+
+async function waitsFor(repo: Repo, message: string, ...tests: string[]) {
   const { stdout, stderr } = await blocks(repo);
   for (const test of tests) assert.ok(stdout.includes(`  ${test}. Finished issue: #5\n`), stdout);
-  assert.match(stderr, /^\nBlocked: someone with write access must agree to the changed tests by adding the label "test changes approved"\..*\n$/);
+  assert.equal(stderr, `\n${message}\n`);
 }
 
 async function passes(repo: Repo) {
@@ -322,7 +330,7 @@ describe('gate', { concurrency: 4 }, () => {
     assert.ok((await blocks(repo)).stdout.includes(BROKEN));
     repo.change({ 'price.js': OLD_FEATURE['price.js'], [PRICE_TEST]: CHANGED_TEST });
     upload(repo);
-    await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+    await waitsFor(repo, `Nothing failed. Waiting for a person:\n  1. Someone with write access must add the label 'test changes approved' on the PR page. ${ADD_AGAIN}`, `${PRICE_TEST} was changed`);
     repo.label(APPROVED, 'owner');
     await passes(repo);
   });
@@ -504,5 +512,103 @@ describe('gate', { concurrency: 4 }, () => {
       assert.match(stderr, /HTTP 502: made-up outage/, call);
       assert.equal(repo.ran(), '');
     }
+  });
+
+  test('says all proven when only the label is missing', async () => {
+    const repo = await builtRepo([BALANCE, PHONE], { ...FEATURE, [PRICE_TEST]: CHANGED_TEST }, OLD_FEATURE);
+    finishedIssue(repo);
+    await repo.run(['check', '7']);
+    repo.edit('owner', tick(PHONE.text));
+    push(repo);
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+    repo.label(APPROVED, 'owner');
+    await passes(repo);
+    upload(repo); // The label is now older than the latest upload.
+    await waitsForApproval(repo, `${PRICE_TEST} was changed`);
+  });
+
+  test('says which item a person must tick', async () => {
+    const repo = await builtRepo([BALANCE, PHONE]);
+    await repo.run(['check', '7']);
+    repo.newerCommit();
+    push(repo);
+    const { stderr } = await blocks(repo);
+    assert.equal(stderr, `
+Nothing failed. Waiting for a person:
+  1. Someone with write access must check and tick "Easy to read on a phone" in issue #7. If the issue shows an older commit than ${repo.latest()}, or none, first run "provendone check 7" on your own computer.
+  2. ${RERUN}
+`);
+  });
+
+  test('says where to run a command that has no saved pass', async () => {
+    const { item, runs } = countedItem('Uses a login');
+    const repo = await builtRepo([BALANCE, item]);
+    push(repo);
+    const { stderr } = await blocks(repo);
+    assert.equal(stderr, `
+Nothing failed. Waiting for a person:
+  1. Someone with write access must run "provendone check 7" in a terminal on their own computer and type yes, to save a pass for "Uses a login".
+  2. ${RERUN}
+`);
+    assert.equal(runs(), 0);
+  });
+
+  test('lists every step a person must take', async () => {
+    const { item } = countedItem('Uses a login');
+    const repo = await builtRepo([BALANCE, PHONE, item], { ...FEATURE, [PRICE_TEST]: CHANGED_TEST }, OLD_FEATURE);
+    finishedIssue(repo);
+    push(repo);
+    await waitsFor(repo, `Nothing failed. Waiting for a person:
+  1. Someone with write access must run "provendone check 7" in a terminal on their own computer and type yes, to save a pass for "Uses a login".
+  2. Someone with write access must check and tick "Easy to read on a phone" in issue #7.
+  3. Someone with write access must add the label 'test changes approved' on the PR page. ${ADD_AGAIN}
+  4. ${RERUN}`, `${PRICE_TEST} was changed`);
+  });
+
+  test('says something failed and names it', async () => {
+    const saysFailed = async (repo: Repo, ...parts: string[]) => {
+      push(repo);
+      const { stderr } = await blocks(repo);
+      assert.ok(stderr.startsWith('\nSomething failed:\n'), stderr);
+      let from = 0;
+      for (const part of parts) {
+        const at = stderr.indexOf(part, from);
+        assert.ok(at >= 0, `${part} is missing or too early: ${stderr}`);
+        from = at + part.length;
+      }
+      assert.doesNotMatch(stderr, /All proven|Nothing failed/);
+      return stderr;
+    };
+    const fails = `"${BALANCE.text}" in issue #7 is not proven: fails.`;
+    const wrong = { 'balance.js': 'exports.balance = () => 0;\n' };
+    const alone = await saysFailed(await builtRepo([BALANCE], wrong), fails);
+    assert.doesNotMatch(alone, /a person must/);
+    await saysFailed(await builtRepo([BALANCE, PHONE], wrong), fails, 'a person must do this:', `tick "${PHONE.text}" in issue #7.`, RERUN);
+    await saysFailed(await builtRepo([BALANCE, command('Payments are fast', 'echo ok')]), '"Payments are fast" in issue #7 is not proven: passes without the change.');
+
+    const broken = `breaks finished work: "${PRICE.text}" in finished issue #5.`;
+    await saysFailed(await repoWithOldWork({ 'price.js': BROKEN_PRICE }), broken);
+    await saysFailed(await repoWithOldWork({ 'price.js': BROKEN_PRICE, [PRICE_TEST]: CHANGED_TEST }), broken, 'a person must do this:', `add the label '${APPROVED}' on the PR page.`);
+  });
+
+  test('says something failed when the PR cannot be checked', async () => {
+    const repo = await builtRepo([BALANCE]);
+    push(repo, { issues: [], labels: [] });
+    assert.match((await blocks(repo)).stderr, /^Something failed\.\nBlocked: a PR must link exactly one issue from this repo, .* This one links no issue\.\nIf it needs no contract, .*\n$/);
+    push(repo);
+    repo.edit('owner', untick('Lock this feature'));
+    assert.equal((await blocks(repo)).stderr, 'Something failed.\nBlocked: Issue #7 is not locked. Run: provendone clarify 7\n');
+    repo.breakGitHub('pullRequest(');
+    assert.equal((await blocks(repo)).stderr, 'Something failed.\nBlocked: Could not read PR #3: HTTP 502: made-up outage\n');
+  });
+
+  test('does not say all proven without a contract', async () => {
+    const repo = await repoWithOldWork({ [PRICE_TEST]: CHANGED_TEST });
+    push(repo, { issues: [], labels: [{ name: 'no contract needed', by: 'owner' }] });
+    const { stderr } = await blocks(repo);
+    assert.equal(stderr, `
+Nothing failed. Waiting for a person:
+  1. Someone with write access must add the label 'test changes approved' on the PR page. ${ADD_AGAIN}
+`);
   });
 });
