@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { Edit, Ticket } from './contract.js';
+import { sameText, type Ticket } from './contract.js';
+import type { TextEdit, TitleEdit } from './history.js';
 import { run } from './run.js';
 
 const Issue = z.object({ title: z.string(), body: z.string() });
@@ -15,30 +16,50 @@ export async function readIssue(number: number, cwd: string): Promise<IssueResul
   return { success: true, ticket: { title, description: body } };
 }
 
-/** Replaces the description, unless someone edited the issue since we read it. */
-export async function replaceDescription(number: number, before: Ticket, after: string, cwd: string): Promise<GhResult> {
+/** Replaces the title and description, unless someone edited the issue since we read it. */
+export async function replaceTicket(number: number, before: Ticket, after: Ticket, cwd: string): Promise<GhResult> {
   const latest = await readIssue(number, cwd);
   if (!latest.success) return latest;
-  if (latest.ticket.title !== before.title || latest.ticket.description !== before.description) {
+  if (latest.ticket.title !== before.title || !sameText(latest.ticket.description, before.description)) {
     return { success: false, message: `Issue #${number} was edited while this was running. Run it again.` };
   }
-  return gh(['issue', 'edit', String(number), '--body-file', '-'], cwd, after);
+  const title = after.title === before.title ? [] : ['--title', after.title];
+  return gh(['issue', 'edit', String(number), ...title, '--body-file', '-'], cwd, after.description);
 }
 
-const SavedEdit = z.object({ editor: z.object({ login: z.string() }).nullable(), diff: z.string().nullable() });
+const Person = z.object({ login: z.string() }).nullable();
+const SavedText = z.object({ editor: Person, editedAt: z.string(), deletedAt: z.string().nullable(), diff: z.string().nullable() });
+const SavedTitle = z.object({ actor: Person, createdAt: z.string(), previousTitle: z.string(), currentTitle: z.string() });
 
-export type HistoryResult = { success: true; edits: Edit[] } | { success: false; message: string };
+export type TextEditsResult = { success: true; edits: TextEdit[] } | { success: false; message: string };
+export type TitleEditsResult = { success: true; edits: TitleEdit[] } | { success: false; message: string };
 
-/** Saved versions of the description, newest first. GitHub's `diff` field holds the full text. */
-export async function readHistory(number: number, cwd: string): Promise<HistoryResult> {
+/** Saved versions of the description, oldest first. GitHub's `diff` field holds the full text, until someone deletes that version. */
+export async function readTextEdits(number: number, cwd: string): Promise<TextEditsResult> {
+  const history = await readIssueList(number, 'userContentEdits', 'first: 100', 'editor { login } editedAt deletedAt diff', cwd);
+  if (!history.success) return { success: false, message: `Could not read the history of issue #${number}: ${history.message}` };
+  const edits = parseLines(SavedText, history.stdout).reverse().map(({ editor, editedAt, deletedAt, diff }) => (
+    { type: 'text' as const, at: editedAt, editor: editor?.login ?? null, description: deletedAt === null ? diff : null }));
+  return { success: true, edits };
+}
+
+/** Every change of the title, oldest first. */
+export async function readTitleEdits(number: number, cwd: string): Promise<TitleEditsResult> {
+  const fields = '... on RenamedTitleEvent { actor { login } createdAt previousTitle currentTitle }';
+  const history = await readIssueList(number, 'timelineItems', 'first: 100, itemTypes: [RENAMED_TITLE_EVENT]', fields, cwd);
+  if (!history.success) return { success: false, message: `Could not read the title history of issue #${number}: ${history.message}` };
+  const edits = parseLines(SavedTitle, history.stdout).map(({ actor, createdAt, previousTitle, currentTitle }) => (
+    { type: 'title' as const, at: createdAt, editor: actor?.login ?? null, from: previousTitle, to: currentTitle }));
+  return { success: true, edits };
+}
+
+/** Every entry of one of an issue's lists, one JSON value per line. */
+function readIssueList(number: number, list: string, options: string, fields: string, cwd: string): Promise<GhResult> {
   const query = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
     repository(owner: $owner, name: $name) { issue(number: $number) {
-      userContentEdits(first: 100, after: $endCursor) { nodes { editor { login } diff } pageInfo { hasNextPage endCursor } } } } }`;
-  const args = ['api', 'graphql', '--paginate', '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${number}`, '-f', `query=${query}`,
-    '--jq', '.data.repository.issue.userContentEdits.nodes[]'];
-  const history = await gh(args, cwd);
-  if (!history.success) return { success: false, message: `Could not read the history of issue #${number}: ${history.message}` };
-  return { success: true, edits: parseLines(SavedEdit, history.stdout).map((n) => ({ editor: n.editor?.login ?? '', description: n.diff ?? '' })) };
+      ${list}(${options}, after: $endCursor) { nodes { ${fields} } pageInfo { hasNextPage endCursor } } } } }`;
+  return gh(['api', 'graphql', '--paginate', '-F', 'owner={owner}', '-F', 'name={repo}', '-F', `number=${number}`, '-f', `query=${query}`,
+    '--jq', `.data.repository.issue.${list}.nodes[]`], cwd);
 }
 
 export type AccessResult = { success: true; canWrite: boolean } | { success: false; message: string };

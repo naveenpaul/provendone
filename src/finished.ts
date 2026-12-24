@@ -3,29 +3,24 @@ import { TEST_FILE, type Commits, type OldProof } from './check.js';
 import type { DoneItem } from './contract.js';
 import { gitWithoutHooks } from './git.js';
 import { findTrustedLabel, readFinishedIssues, readPrFiles, type FinishedIssue } from './github.js';
-import { readOldLock } from './lock.js';
+import { deletedText, describeDifference, readLock, RETIRED, type Tell } from './lock.js';
 import { FOUR, sideBySide } from './side-by-side.js';
-
-export const RETIRED = 'retired';
 
 /** A test behind a finished issue's proof that the new work changed or deleted. */
 export type ChangedTest = { file: string; change: 'changed' | 'deleted'; issues: number[] };
 
 type Failed = { type: 'failed'; message: string };
-type Finished = { type: 'protected'; number: number; doneItems: DoneItem[]; tests: string[] } | { type: 'ignored' } | { type: 'broken lock'; number: number } | Failed;
+type Finished = { type: 'protected'; number: number; doneItems: DoneItem[]; tests: string[] } | { type: 'ignored' } | { type: 'no valid lock'; message: string } | Failed;
 
 /** What finished issues ask of the new work: which proofs to run again, and which of their tests it changed. Runs none of them. */
-export async function readOldWork(commits: Commits, cwd: string): Promise<{ type: 'read'; proofs: OldProof[]; changed: ChangedTest[] } | Failed> {
+export async function readOldWork(commits: Commits, tell: Tell, cwd: string): Promise<{ type: 'read'; proofs: OldProof[]; changed: ChangedTest[] } | Failed> {
   const issues = await readFinishedIssues(cwd);
   if (!issues.success) return failed(issues.message);
-  const finished = await sideBySide(issues.finished, FOUR, (issue) => readFinished(issue, cwd));
+  const finished = await sideBySide(issues.finished, FOUR, (issue) => readFinished(issue, tell, cwd));
   const unread = finished.find((issue) => issue.type === 'failed');
   if (unread !== undefined) return unread;
-  const broken = finished.filter((issue) => issue.type === 'broken lock');
-  if (broken.length > 0) {
-    return failed(broken.map(({ number }) => `The contract of finished issue #${number} was edited after it was locked, so its lock is no longer valid and its proofs were not run.
-Someone with write access must lock issue #${number} again, or add the label "${RETIRED}" to it.`).join('\n'));
-  }
+  const broken = finished.filter((issue) => issue.type === 'no valid lock');
+  if (broken.length > 0) return failed(broken.map(({ message }) => message).join('\n'));
 
   const kept = finished.filter((issue) => issue.type === 'protected');
   const changed = await findChangedTests(kept, commits, cwd);
@@ -35,19 +30,23 @@ Someone with write access must lock issue #${number} again, or add the label "${
   return { type: 'read', proofs, changed: changed.tests };
 }
 
-async function readFinished({ number, ticket, labels, pr }: FinishedIssue, cwd: string): Promise<Finished> {
+async function readFinished({ number, ticket, labels, pr }: FinishedIssue, tell: Tell, cwd: string): Promise<Finished> {
   const retired = await findTrustedLabel(labels, RETIRED, cwd);
   if (!retired.success) return failed(retired.message);
   if (retired.added !== null) return { type: 'ignored' };
-  const lock = await readOldLock(number, ticket, cwd);
+  const lock = await readLock(number, ticket, cwd);
   switch (lock.type) {
     case 'failed':
       return lock;
     case 'never locked':
       return { type: 'ignored' };
-    case 'broken lock':
-      return { type: 'broken lock', number };
+    case 'lock cancelled':
+      return { type: 'no valid lock', message: `The contract of finished issue #${number} was edited after it was locked, so its lock is no longer valid and its proofs were not run.
+Someone with write access must lock issue #${number} again, or add the label "${RETIRED}" to it.` };
+    case 'locked text deleted':
+      return { type: 'no valid lock', message: deletedText(number, 'finished') };
     case 'locked': {
+      if (lock.shows.type === 'something else') tell(describeDifference(number, lock.shows));
       const files = await readPrFiles(pr, cwd);
       if (!files.success) return failed(files.message);
       return { type: 'protected', number, doneItems: lock.doneItems, tests: files.files.filter((file) => TEST_FILE.test(file)) };

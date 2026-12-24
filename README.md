@@ -12,7 +12,7 @@ ProvenDone will be a command-line tool that works with CLI coding agents, starti
 
 1. It adds a **To decide** checklist of clear instructions. Tick one to agree, or edit it and then tick it.
 2. Once everything is decided, it writes the contract: what we'll build, what "done" means with a proof for each item, and what the agent assumed.
-3. A person ticks **Lock this feature**. Any later change to the agreement cancels the lock.
+3. A person ticks **Lock this feature**. Any later change to the agreement by someone with write access cancels the lock.
 
 `provendone build <issue number>` then lets Claude Code build the locked contract in its own folder and branch, next to your repo. The agent runs in Claude Code's sandbox: it can only change that folder, can't read the rest of your home folder or your logins, can't push, and can only reach the npm registry. The sandbox lowers the risk, but it isn't a guarantee, so review the changes before you commit them.
 
@@ -22,7 +22,7 @@ An item a person must check shows the commit to check, and waits until someone w
 
 `provendone pr <issue number>` runs every proof again, except saved passes for the same commit and contract, and only then uploads the checked commit and opens a PR to the default branch. If anything is missing or waiting for a person, it lists those items and opens nothing, not even a draft. If the PR is already open, it adds the newly proven commit to it. It also [keeps old features proven](#keep-old-features-proven).
 
-`provendone gate <PR number>` checks a PR on GitHub, so skipping the steps above doesn't skip the proof. It passes only if the PR links exactly one issue from the same repo, for example with "Closes #7", the issue's lock is valid, every command proof passes again on the PR's latest commit, every command marked to run without limits has a saved pass for that commit from someone with write access, and someone with write access ticked every item a person must check for that commit. It never runs the marked commands itself. It only reads the issue, uses no AI, and doesn't judge whether the PR contains extra changes. For a PR that needs no contract, someone with write access can add the label `no contract needed`. The label counts until someone removes it. It only excuses the PR from having its own contract: old features are still protected.
+`provendone gate <PR number>` checks a PR on GitHub, so skipping the steps above doesn't skip the proof. It passes only if the PR links exactly one issue from the same repo, for example with "Closes #7", the issue's lock is valid, every command proof passes again on the PR's latest commit, every command marked to run without limits has a saved pass for that commit from someone with write access, and someone with write access ticked every item a person must check for that commit. It never runs the marked commands itself. It never changes the issue, uses no AI, and doesn't judge whether the PR contains extra changes. For a PR that needs no contract, someone with write access can add the label `no contract needed`. The label counts until someone removes it. It only excuses the PR from having its own contract: old features are still protected.
 
 ### Keep old features proven
 
@@ -30,9 +30,18 @@ An item a person must check shows the commit to check, and waits until someone w
 
 - **Its command proofs run again** on the new code, at most four at a time, each in its own copy. If one fails, `pr` opens nothing and `gate` blocks the PR. If the branch is older than the finished feature, bring in the main branch first. Items a person checks and commands that run without limits are not repeated.
 - **Changes to its tests need a person's yes.** These are the test files, including helpers, that its PR added or changed. `pr` lists the changed and deleted ones in the PR, and `gate` blocks merging until someone with write access adds the label `test changes approved`. After a newer commit, remove the label and add it again. Adding whole new JavaScript tests next to the old ones needs no approval. Anything less clear does, such as a new import or a new helper.
-- **Editing its contract breaks its lock.** Then none of its commands run and every PR is blocked, until someone with write access locks the issue again or retires it.
+- **Changing its contract breaks its lock**, if someone with write access does it. Then none of its commands run and every PR is blocked, until someone with write access locks the issue again or retires it. [Edits by anyone else](#who-can-affect-a-contract) are ignored.
 
 To drop or replace an old feature on purpose, someone with write access adds the label `retired` to its finished issue. Its proofs and tests then no longer count on any PR, until the label is removed.
+
+### Who can affect a contract
+
+On GitHub, whoever opened an issue can always edit it. ProvenDone only lets people with write access affect a locked contract, and checks that access each time it runs. If GitHub no longer shows who made an edit, it counts as an outsider's.
+
+- **An outsider's edit is ignored.** Every command keeps using the exact text and title that were locked, and says that the issue shows something different. `check` and `pr` put the locked text back before they save results there. The other commands leave the issue alone.
+- **A change by someone with write access cancels the lock**, whether to the text or the title. Only ticking "Done when" items doesn't. If they tick **Lock this feature** again after it was unticked, that locks the text shown, so read it first.
+- **A tick beside an outsider's changes doesn't count.** Run `check` to put the locked text back, then tick the item again. Ticks and saved results from before the outsider's edit still count for the same commit.
+- **Deleting the locked text blocks the PR.** GitHub lets an issue's author delete old versions from its edit history, so an outsider can still cause a block this way. ProvenDone never guesses the text. Someone with write access must lock the issue again or, if it is finished, add the label `retired`.
 
 Run `clarify` again after each step. It only counts a lock from someone with write access, and it never reads comments.
 

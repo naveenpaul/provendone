@@ -2,11 +2,11 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { itemTickedBy, savedFor, withProgress, withSavedResult, type DoneItem, type SavedResult, type Ticket } from './contract.js';
+import { itemTickedBy, savedFor, withProgress, withSavedResult, type DoneItem, type SavedResult } from './contract.js';
 import { fetchDefaultBranch, findWorkplace, gitWithoutHooks, type Workplace } from './git.js';
-import { readAccess, readHistory, readLogin, replaceDescription } from './github.js';
+import { readAccess, readLogin, replaceTicket } from './github.js';
 import { runLimited, runUnlimited, turnOffLimits, turnOnLimits, type Place } from './limits.js';
-import { readLockedTicket } from './lock.js';
+import { describeDifference, readLockedTicket, type Locked, type Tell } from './lock.js';
 import type { Run } from './run.js';
 import { FOUR, sideBySide } from './side-by-side.js';
 
@@ -32,10 +32,16 @@ export type CheckResult =
   | Failed;
 
 /** Runs the proof of every done item, ticks the proven ones in the issue, and clears every tick that doesn't count. */
-export async function check(number: number, person: Person, cwd: string): Promise<CheckResult> {
+export async function check(number: number, person: Person, tell: Tell, cwd: string): Promise<CheckResult> {
   const locked = await readLockedTicket(number, cwd);
   if (locked.type === 'failed') return locked;
-  const { ticket, doneItems } = locked;
+  const { ticket, shows } = locked;
+  if (shows.type === 'something else') {
+    tell(describeDifference(number, shows));
+    const restored = await replaceTicket(number, shows.ticket, ticket, cwd);
+    if (!restored.success) return failed(restored.message);
+    tell(`Put the exact locked text back in issue #${number}.`);
+  }
 
   const place = await findWorkplace(number, cwd);
   if (!place.success) return failed(place.message);
@@ -53,7 +59,7 @@ export async function check(number: number, person: Person, cwd: string): Promis
   if (!main.success) return failed(main.message);
 
   const commits = { work: work.stdout, main: main.stdout };
-  const checked = await checkCommit(number, { ticket, doneItems }, commits, person, cwd);
+  const checked = await checkCommit(locked, commits, person, cwd);
   if (checked.type === 'failed') return checked;
   const { items, ran } = checked;
 
@@ -65,7 +71,7 @@ export async function check(number: number, person: Person, cwd: string): Promis
   let before = ticket.description;
   for (const description of [cleared, after]) {
     if (description === before) continue;
-    const saved = await replaceDescription(number, { title: ticket.title, description: before }, description, cwd);
+    const saved = await replaceTicket(number, { ...ticket, description: before }, { ...ticket, description }, cwd);
     if (!saved.success) return failed(saved.message);
     before = description;
   }
@@ -77,9 +83,9 @@ export type Commits = { work: string; main: string };
 /** `ran` holds what ran without limits this time, by the index of its item. */
 type Checked = { type: 'checked'; items: CheckedItem[]; ran: { index: number; saved: SavedResult }[] } | Failed;
 
-/** The result of every done item for exactly this commit. Only reads the issue. */
-export async function checkCommit(number: number, { ticket, doneItems }: { ticket: Ticket; doneItems: DoneItem[] }, commits: Commits, person: Person, cwd: string): Promise<Checked> {
-  const planned = await planItems(number, ticket.description, doneItems, commits, person, cwd);
+/** The result of every done item for exactly this commit. Never changes the issue. */
+export async function checkCommit(locked: Locked, commits: Commits, person: Person, cwd: string): Promise<Checked> {
+  const planned = await planItems(locked, commits, person, cwd);
   if (planned.type === 'failed') return planned;
   return checkItems(planned.plans, commits, cwd);
 }
@@ -110,9 +116,7 @@ type Plan = { item: DoneItem } & (
 );
 
 /** What to do for each done item, in order. Asks the person before planning to run anything without limits. */
-async function planItems(number: number, description: string, doneItems: DoneItem[], commits: Commits, person: Person, cwd: string): Promise<{ type: 'planned'; plans: Plan[] } | Failed> {
-  const history = await readHistory(number, cwd);
-  if (!history.success) return failed(history.message);
+async function planItems({ ticket: { description }, doneItems, counted }: Locked, commits: Commits, person: Person, cwd: string): Promise<{ type: 'planned'; plans: Plan[] } | Failed> {
   const plans: Plan[] = [];
   for (const [index, item] of doneItems.entries()) {
     const { proof } = item;
@@ -121,7 +125,7 @@ async function planItems(number: number, description: string, doneItems: DoneIte
         plans.push({ item, type: 'run with limits', command: proof.command });
         break;
       case 'command without limits': {
-        const saved = savedFor(description, history.edits, index, commits.work);
+        const saved = savedFor(description, counted, index, commits.work);
         const access = saved?.outcome === 'proven' ? await readAccess(saved.by, cwd) : null;
         if (access !== null && !access.success) return failed(access.message);
         plans.push(access?.canWrite === true
@@ -130,7 +134,7 @@ async function planItems(number: number, description: string, doneItems: DoneIte
         break;
       }
       case 'human': {
-        const by = itemTickedBy(description, history.edits, index, commits.work);
+        const by = itemTickedBy(description, counted, index, commits.work);
         const access = by === null ? null : await readAccess(by, cwd);
         if (access !== null && !access.success) return failed(access.message);
         const ticked = by !== null && access?.canWrite === true;

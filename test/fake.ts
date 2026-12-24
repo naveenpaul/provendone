@@ -8,7 +8,16 @@ export type Work = { files: Record<string, string>; answer: unknown };
 const asWork = (a: unknown) =>
   typeof a === 'object' && a !== null && 'files' in a && 'answer' in a ? { files: a.files, structured_output: a.answer } : { structured_output: a };
 
-type State = { title: string; edits: { editor: string; body: string }[] }; // Newest first, like GitHub.
+/** `at` is GitHub's time of the edit. A deleted version keeps its editor and time, but not its text. */
+type SavedBody = { editor: string; at: string; body: string; deleted: boolean };
+type Rename = { editor: string; at: string; from: string; to: string };
+type State = { title: string; edits: SavedBody[]; renames: Rename[] }; // Newest first, like GitHub.
+/** Every change of an issue is a minute after the one before it. */
+const nextTime = ({ edits, renames }: Pick<State, 'edits' | 'renames'>) => new Date(Date.UTC(2026, 0, 1, 0, edits.length + renames.length)).toISOString();
+const edited = <T extends Pick<State, 'edits' | 'renames'>>(issue: T, editor: string, change: (body: string) => string): T =>
+  ({ ...issue, edits: [{ editor, at: nextTime(issue), body: change(issue.edits[0]?.body ?? ''), deleted: false }, ...issue.edits] });
+const withoutVersion = <T extends Pick<State, 'edits'>>(issue: T, isGone: (body: string) => boolean): T =>
+  ({ ...issue, edits: issue.edits.map((edit) => (isGone(edit.body) ? { ...edit, deleted: true } : edit)) });
 /** An open PR on the fake GitHub. */
 export type Pr = { url: string; isCrossRepository: boolean; head: string; base: string; title: string; body: string; draft: boolean };
 type AddedLabel = { name: string; by: string };
@@ -18,6 +27,7 @@ export type Pull = { issues: string[]; labels: AddedLabel[] };
 export type OldIssue = {
   title: string;
   edits: State['edits'];
+  renames: State['renames'];
   state: 'OPEN' | 'CLOSED';
   stateReason: 'COMPLETED' | 'NOT_PLANNED' | null;
   closedBy: 'merged PR' | 'commit of a merged PR' | 'commit without a PR' | 'closed PR' | 'person';
@@ -43,7 +53,7 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
   };
   const read = () => JSON.parse(readFileSync(path('issue.json'), 'utf8')) as State;
   const write = (state: State) => writeFileSync(path('issue.json'), JSON.stringify(state));
-  write({ title, edits: [{ editor: 'owner', body }] });
+  write(edited({ title, edits: [], renames: [] }, 'owner', () => body));
   const setPrs = (prs: Pr[]) => writeFileSync(path('prs.json'), JSON.stringify(prs));
   setPrs([]);
   const signIn = (login: string) => writeFileSync(path('login'), login);
@@ -68,6 +78,7 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     const down = fs.existsSync(at('down')) ? fs.readFileSync(at('down'), 'utf8') : null;
     if (down !== null && args.join(' ').includes(down)) { console.error('HTTP 502: made-up outage'); process.exit(1); }
     const old = JSON.parse(fs.readFileSync(at('old.json'), 'utf8'));
+    const nextTime = ({ edits, renames }) => new Date(Date.UTC(2026, 0, 1, 0, edits.length + renames.length)).toISOString();
     const lines = (values) => { for (const value of values) console.log(JSON.stringify(value)); }; // Like --paginate with --jq.
     const labelFields = (labels) => ({
       labels: { nodes: labels.map(({ name }) => ({ name })) },
@@ -114,8 +125,9 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     }
     else if (args[1] === 'graphql') {
       const number = args.find((arg) => arg.startsWith('number=')).slice('number='.length);
-      const { edits } = number === '7' ? issue : old[number];
-      lines(edits.map((e) => ({ editor: { login: e.editor }, diff: e.body })));
+      const { edits, renames } = number === '7' ? issue : old[number];
+      if (args.join(' ').includes('RENAMED_TITLE_EVENT')) lines([...renames].reverse().map((r) => ({ actor: { login: r.editor }, createdAt: r.at, previousTitle: r.from, currentTitle: r.to })));
+      else lines(edits.map((e) => ({ editor: { login: e.editor }, editedAt: e.at, deletedAt: e.deleted ? '2026-02-01T00:00:00Z' : null, diff: e.deleted ? null : e.body })));
     }
     else if (args.includes('PATCH')) {
       const prs = JSON.parse(fs.readFileSync(at('prs.json'), 'utf8'));
@@ -130,7 +142,13 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     else if (args[2] !== '7') { console.error('issue not found'); process.exit(1); }
     else if (args[1] === 'view') console.log(JSON.stringify({ title: issue.title, body: issue.edits[0].body }));
     else if (args[1] === 'edit') {
-      issue.edits.unshift({ editor: fs.readFileSync(at('login'), 'utf8'), body: fs.readFileSync(0, 'utf8') });
+      const editor = fs.readFileSync(at('login'), 'utf8');
+      if (args.includes('--title')) {
+        const to = args[args.indexOf('--title') + 1];
+        issue.renames.unshift({ editor, at: nextTime(issue), from: issue.title, to });
+        issue.title = to;
+      }
+      issue.edits.unshift({ editor, at: nextTime(issue), body: fs.readFileSync(0, 'utf8'), deleted: false });
       fs.writeFileSync(at('issue.json'), JSON.stringify(issue));
     } else { console.error('unexpected: ' + args.join(' ')); process.exit(1); }`);
   if (claude === 'fake') {
@@ -143,7 +161,7 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
       fs.appendFileSync(at('prompts.txt'), fs.readFileSync(0, 'utf8'));
       if (fs.existsSync(at('edit-meanwhile'))) {
         const issue = JSON.parse(fs.readFileSync(at('issue.json'), 'utf8'));
-        issue.edits.unshift({ editor: 'owner', body: issue.edits[0].body + ' Edited.' });
+        issue.edits.unshift({ ...issue.edits[0], body: issue.edits[0].body + ' Edited.' });
         fs.writeFileSync(at('issue.json'), JSON.stringify(issue));
       }
       const answers = JSON.parse(fs.readFileSync(at('answers.json'), 'utf8'));
@@ -190,11 +208,16 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
       });
     },
     body: () => read().edits[0]?.body ?? '',
-    edit(editor: string, change: (body: string) => string) {
+    title: () => read().title,
+    /** Every version of the description, oldest first. */
+    versions: () => read().edits.map(({ body }) => body).reverse(),
+    edit: (editor: string, change: (body: string) => string) => write(edited(read(), editor, change)),
+    rename(editor: string, title: string) {
       const state = read();
-      write({ ...state, edits: [{ editor, body: change(state.edits[0]?.body ?? '') }, ...state.edits] });
+      write({ ...state, title, renames: [{ editor, at: nextTime(state), from: state.title, to: title }, ...state.renames] });
     },
-    rename: (title: string) => write({ ...read(), title }),
+    /** Deletes the versions with this text from the edit history. */
+    deleteVersion: (body: string) => write(withoutVersion(read(), (other) => other === body)),
     /** The GitHub account the CLI uses from now on. */
     signIn,
     /** Commands under the stand-in limits can't read this file. */
@@ -222,7 +245,10 @@ export function fakeRepo(title: string, body: string, claude: 'fake' | 'real' = 
     },
     oldBody: (number: number) => old[number]?.edits[0]?.body ?? '',
     editOld(number: number, editor: string, change: (body: string) => string) {
-      this.changeOld(number, ({ edits }) => ({ edits: [{ editor, body: change(edits[0]?.body ?? '') }, ...edits] }));
+      this.changeOld(number, (issue) => edited(issue, editor, change));
+    },
+    deleteOldVersion(number: number, body: string) {
+      this.changeOld(number, (issue) => withoutVersion(issue, (other) => other === body));
     },
     /** Every `gh` call that contains this text fails. */
     breakGitHub: (call: string) => writeFileSync(path('down'), call),

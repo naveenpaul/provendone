@@ -6,6 +6,7 @@ import { clarify } from './clarify.js';
 import type { ChangedTest } from './finished.js';
 import { APPROVED, gate, NO_CONTRACT, type GateResult } from './gate.js';
 import type { Workplace } from './git.js';
+import { describeDifference } from './lock.js';
 import { pr } from './pr.js';
 
 const USAGE = `Usage:
@@ -59,6 +60,7 @@ async function runClarify(): Promise<void> {
       console.log(`Lock cancelled: the text changed after it was ticked, or the person who ticked it can't write to this repo. Tick it again in issue #${number}.`);
       break;
     case 'locked':
+      if (result.shows.type === 'something else') console.log(`Issue #${number} is still locked. ${describeDifference(Number(number), result.shows)}`);
       console.log(`Locked by ${result.by}. Ready to build.`);
       break;
     case 'failed':
@@ -68,7 +70,7 @@ async function runClarify(): Promise<void> {
 
 async function runBuild(): Promise<void> {
   console.log('Building. This can take a while.');
-  const result = await build(Number(number), process.cwd());
+  const result = await build(Number(number), console.log, process.cwd());
   switch (result.type) {
     case 'built':
       console.log(`${result.summary}\n\nNot proven yet. Review the changes, then commit them.${where(result.workplace)}`);
@@ -84,7 +86,7 @@ async function runBuild(): Promise<void> {
 
 async function runCheck(): Promise<void> {
   console.log('Checking. This can take a while.');
-  const result = await check(Number(number), person(), process.cwd());
+  const result = await check(Number(number), person(), console.log, process.cwd());
   switch (result.type) {
     case 'all done':
     case 'not done':
@@ -101,7 +103,7 @@ async function runCheck(): Promise<void> {
 
 async function runPr(): Promise<void> {
   console.log('Checking everything before opening a PR. This can take a while.');
-  const result = await pr(Number(number), person(), process.cwd());
+  const result = await pr(Number(number), person(), console.log, process.cwd());
   switch (result.type) {
     case 'opened':
       console.log(`\nEverything in issue #${number} is proven. Opened a PR:\n  ${result.url}`);
@@ -127,7 +129,7 @@ async function runPr(): Promise<void> {
 
 async function runGate(): Promise<void> {
   console.log(`Checking PR #${number}. This can take a while.`);
-  const result = await gate(Number(number), process.cwd());
+  const result = await gate(Number(number), console.log, process.cwd());
   switch (result.type) {
     case 'not one issue': {
       const linked = result.issues.length === 0 ? 'no issue' : result.issues.map((issue) => `${issue.repo}#${issue.number}`).join(', ');

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { BALANCE, BROKEN_PRICE, builtRepo, changeAndLock, command, countedItem, FEATURE, finishedIssue, NOT_RUN, OLD_FEATURE, OLD_TESTS, PHONE, PRICE, repoWithOldWork, shown, tick, untick, YES } from './built-repo.js';
+import { BALANCE, BROKEN_PRICE, builtRepo, changeAndLock, CHEAPER, command, countedItem, DIFFERENT, FEATURE, finishedIssue, NOT_RUN, OLD_FEATURE, OLD_TESTS, PHONE, PRICE, repoWithOldWork, shown, tick, untick, YES } from './built-repo.js';
 import type { Pull } from './fake.js';
 
 const GATE = ['gate', '3'];
@@ -38,18 +38,18 @@ async function waitsForApproval(repo: Repo, ...tests: string[]) {
 }
 
 async function passes(repo: Repo) {
-  const before = repo.body();
+  const before = [repo.title(), ...repo.versions()];
   const run = await repo.run(GATE);
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(repo.body(), before, 'the issue is unchanged');
+  assert.deepEqual([repo.title(), ...repo.versions()], before, 'the issue is unchanged');
   return run;
 }
 
 async function blocks(repo: Repo) {
-  const before = repo.body();
+  const before = [repo.title(), ...repo.versions()];
   const run = await repo.run(GATE);
   assert.equal(run.status, 1, run.stdout + run.stderr);
-  assert.equal(repo.body(), before, 'the issue is unchanged');
+  assert.deepEqual([repo.title(), ...repo.versions()], before, 'the issue is unchanged');
   return run;
 }
 
@@ -154,8 +154,8 @@ describe('gate', { concurrency: 4 }, () => {
   test('fails when GitHub cannot be read', async () => {
     const repo = await builtRepo([BALANCE]);
     push(repo);
-    // The PR, the issue, its history, who can write, and the main branch.
-    for (const call of ['pullRequest(', 'issue view', 'issue(number', 'collaborators/', 'repo view']) {
+    // The PR, the issue, its history, its titles, who can write, and the main branch.
+    for (const call of ['pullRequest(', 'issue view', 'issue(number', 'RENAMED_TITLE_EVENT', 'collaborators/', 'repo view']) {
       repo.breakGitHub(call);
       const { stderr } = await blocks(repo);
       assert.match(stderr, /HTTP 502: made-up outage/, call);
@@ -333,7 +333,7 @@ describe('gate', { concurrency: 4 }, () => {
     for (const change of [edited, removed]) {
       const repo = await repoWithOldWork();
       const locked = repo.oldBody(5);
-      repo.editOld(5, 'stranger', change);
+      repo.editOld(5, 'owner', change);
       for (const pull of [LINKED, { issues: [], labels: [{ name: 'no contract needed', by: 'owner' }] }]) {
         push(repo, pull);
         const { stderr } = await blocks(repo);
@@ -362,6 +362,93 @@ describe('gate', { concurrency: 4 }, () => {
     await passes(never);
     never.editOld(5, 'stranger', tick('Lock this feature'));
     await passes(never);
+  });
+
+  test('gate uses the locked text after an outsider edit', async () => {
+    const repo = await builtRepo([BALANCE]);
+    repo.edit('stranger', CHEAPER);
+    assert.match(repo.body(), /leaves 0[^]*=== 0/);
+    push(repo);
+    const { stdout } = await passes(repo);
+    assert.ok(stdout.includes(DIFFERENT), stdout);
+    assert.ok(stdout.includes(shown(BALANCE, 'proven')), stdout);
+
+    repo.change({ 'balance.js': 'exports.balance = () => 0;\n' });
+    upload(repo);
+    const blocked = await blocks(repo);
+    assert.ok(blocked.stdout.includes(shown(BALANCE, 'not proven: fails')), blocked.stdout);
+  });
+
+  test('an outsider edit to a finished issue blocks no PR', async () => {
+    const removed = (body: string) => body.slice(0, body.indexOf('<!-- provendone:contract'));
+    const free = (body: string) => body.replace('Two cost 200', 'Two cost 0').replace('=== 200', '=== 0');
+    const repo = await repoWithOldWork();
+    push(repo);
+    for (const change of [free, untick('Lock this feature'), removed]) {
+      repo.editOld(5, 'stranger', change);
+      const { stdout } = await passes(repo);
+      assert.match(stdout, /Issue #5 shows something different from its locked text/);
+    }
+    assert.ok(PRICE.proof.type === 'command');
+    assert.equal(repo.ran().split(PRICE.proof.command).length - 1, 3, 'the locked proof ran each time');
+
+    repo.change({ 'price.js': BROKEN_PRICE });
+    upload(repo);
+    assert.ok((await blocks(repo)).stdout.includes(BROKEN));
+  });
+
+  test('a trusted text change after an outsider edit cancels the lock', async () => {
+    const repo = await builtRepo([BALANCE]);
+    push(repo);
+    repo.edit('stranger', CHEAPER);
+    await passes(repo);
+    const ran = repo.ran();
+    repo.edit('owner', (body) => body.replace('Customers can pay in parts.', 'Customers can pay in two parts.'));
+    assert.match((await blocks(repo)).stderr, /Issue #7 is not locked/);
+    assert.equal(repo.ran(), ran, 'nothing ran');
+  });
+
+  test('locking again after an outsider edit locks the text shown', async () => {
+    const repo = await builtRepo([BALANCE]);
+    push(repo);
+    repo.edit('stranger', (body) => untick('Lock this feature')(CHEAPER(body)));
+    const { stdout } = await passes(repo);
+    assert.ok(stdout.includes(DIFFERENT), stdout);
+    assert.ok(stdout.includes(shown(BALANCE, 'proven')), stdout);
+
+    repo.edit('owner', tick('Lock this feature'));
+    const again = await blocks(repo);
+    assert.ok(!again.stdout.includes(DIFFERENT), again.stdout);
+    assert.match(again.stdout, /leaves 0\n.*=== 0 .*\n {2}Result: not proven: fails/);
+    repo.change({ 'balance.js': 'exports.balance = () => 0;\n' });
+    upload(repo);
+    await passes(repo);
+  });
+
+  test('deleted locked text blocks the PR and says what to do', async () => {
+    const own = await builtRepo([BALANCE]);
+    push(own);
+    const locked = own.body();
+    own.edit('stranger', CHEAPER);
+    own.deleteVersion(locked);
+    const { stderr } = await blocks(own);
+    assert.match(stderr, /locked text of issue #7 can't be read, because it was deleted[^]*Someone with write access must .*untick "Lock this feature" and tick it again\./);
+    assert.equal(own.ran(), '');
+    own.edit('owner', untick('Lock this feature'));
+    assert.match((await blocks(own)).stderr, /not locked/);
+    own.edit('owner', (body) => tick('Lock this feature')(body.replace('leaves 0', 'leaves 6000').replace('=== 0', '=== 6000')));
+    await passes(own);
+
+    const old = await repoWithOldWork();
+    push(old);
+    const oldLocked = old.oldBody(5);
+    old.editOld(5, 'stranger', () => 'Nothing to see here.');
+    old.deleteOldVersion(5, oldLocked);
+    const blocked = await blocks(old);
+    assert.match(blocked.stderr, /finished issue #5 can't be read, because it was deleted[^]*tick it again, or add the label "retired"/);
+    assert.equal(old.ran(), '');
+    old.changeOld(5, () => ({ labels: [{ name: 'retired', by: 'owner' }] }));
+    await passes(old);
   });
 
   test('runs old proofs once and several at a time', async () => {

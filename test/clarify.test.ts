@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { tick, untick } from './built-repo.js';
 import { fakeRepo } from './fake.js';
 
 const TITLE = 'Part payments';
@@ -11,7 +12,6 @@ const contract = {
   outOfScope: [],
   doneItems: [{ text: 'Paying 4000 of 10000 leaves 6000', proof: { type: 'command', command: 'npm test -- balance' } }],
 };
-const tick = (item: string) => (body: string) => body.replace(`- [ ] ${item}`, `- [x] ${item}`);
 
 /** An issue that already has a contract, waiting for its lock. */
 async function withContract() {
@@ -52,16 +52,22 @@ describe('clarify', { concurrency: 4 }, () => {
     assert.match(repo.body(), /- \[ \] Lock this feature/);
   });
 
-  test('a hand-edited contract keeps its wording and needs a new lock', async () => {
+  test('clarify keeps the lock after an outsider edit', async () => {
     const repo = await withContract();
     repo.edit('owner', tick('Lock this feature'));
-    repo.edit('stranger', (b) => b.replace('leaves 6000', 'leaves 0'));
-    assert.match((await repo.run(CLARIFY)).stdout, /Lock cancelled/);
-    assert.match(repo.body(), /leaves 0/);
-    assert.match(repo.body(), /- \[ \] Lock this feature/);
+    const removed = (b: string) => b.slice(0, b.indexOf('<!-- provendone:contract'));
+    for (const change of [(b: string) => b.replace('leaves 6000', 'leaves 0'), untick('Lock this feature'), removed]) {
+      repo.edit('stranger', change);
+      const before = repo.versions();
+      const { status, stdout, stderr } = await repo.run(CLARIFY);
+      assert.equal(status, 0, stderr);
+      assert.match(stdout, /Issue #7 is still locked\. Issue #7 shows something different from its locked text/);
+      assert.match(stdout, /Locked by owner/);
+      assert.deepEqual(repo.versions(), before);
+    }
   });
 
-  test('an edit by someone with write access also needs a new lock', async () => {
+  test('an edit by someone with write access keeps its wording and needs a new lock', async () => {
     const repo = await withContract();
     repo.edit('owner', tick('Lock this feature'));
     repo.edit('owner', (b) => b.replace('leaves 6000', 'leaves 0'));
@@ -73,7 +79,7 @@ describe('clarify', { concurrency: 4 }, () => {
   test('a new title replaces the contract and removes the lock', async () => {
     const repo = await withContract();
     repo.edit('owner', tick('Lock this feature'));
-    repo.rename('Part payments for shops');
+    repo.rename('owner', 'Part payments for shops');
     const newer = { ...contract, outOfScope: ['Refunds'] };
     assert.match((await repo.run(CLARIFY, [decide(), newer])).stdout, /Contract written/);
     assert.equal(repo.body().match(/## Done when/g)?.length, 1);

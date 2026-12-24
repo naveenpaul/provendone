@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { buildWithClaude } from './claude.js';
 import type { Ticket } from './contract.js';
 import { fetchDefaultBranch, findWorkplace, git, type Workplace } from './git.js';
-import { readLockedTicket } from './lock.js';
+import { describeDifference, readLockedTicket, type Tell } from './lock.js';
 
 const Outcome = z.strictObject({ finished: z.boolean(), summary: z.string().trim().min(1) });
 
@@ -12,9 +12,10 @@ export type BuildResult =
   | { type: 'already exists'; workplace: Workplace }
   | { type: 'failed'; message: string };
 
-export async function build(number: number, cwd: string): Promise<BuildResult> {
+export async function build(number: number, tell: Tell, cwd: string): Promise<BuildResult> {
   const locked = await readLockedTicket(number, cwd);
   if (locked.type === 'failed') return locked;
+  if (locked.shows.type === 'something else') tell(describeDifference(number, locked.shows));
 
   const place = await findWorkplace(number, cwd);
   if (!place.success) return { type: 'failed', message: place.message };

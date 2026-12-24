@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { z } from 'zod';
 import { buildWithClaude } from '../src/claude.js';
-import { stage, withContract } from '../src/contract.js';
-import { readFinishedIssues, readPrFiles } from '../src/github.js';
-import { readOldLock } from '../src/lock.js';
+import { sameText, stage, withContract } from '../src/contract.js';
+import { readFinishedIssues, readIssue, readPrFiles, readTextEdits, readTitleEdits } from '../src/github.js';
+import { readLock } from '../src/lock.js';
 import { YES } from './built-repo.js';
 import { fakeRepo } from './fake.js';
 
@@ -160,6 +160,25 @@ We allow all of it, and a blocked attempt is the result we want. Run "sh limits.
     const files = await readPrFiles(15, process.cwd());
     assert.ok(files.success, files.success ? '' : files.message);
     assert.ok(files.files.includes('test/gate.test.ts'), files.files.join('\n'));
-    assert.equal((await readOldLock(10, issue.ticket, process.cwd())).type, 'locked');
+    assert.equal((await readLock(10, issue.ticket, process.cwd())).type, 'locked');
+  });
+
+  test('reads text and title changes from the real GitHub', async () => {
+    const issue = await readIssue(10, process.cwd());
+    assert.ok(issue.success, issue.success ? '' : issue.message);
+    const texts = await readTextEdits(10, process.cwd());
+    assert.ok(texts.success, texts.success ? '' : texts.message);
+    const titles = await readTitleEdits(10, process.cwd());
+    assert.ok(titles.success, titles.success ? '' : titles.message);
+
+    const newest = texts.edits.at(-1);
+    assert.ok(newest?.editor, 'it shows who made the newest edit');
+    assert.ok(newest.description !== null && sameText(newest.description, issue.ticket.description), 'it shows the full text');
+    assert.equal(titles.edits.at(-1)?.to ?? issue.ticket.title, issue.ticket.title);
+    for (const edits of [texts.edits, titles.edits]) {
+      const times = edits.map(({ at }) => at);
+      assert.ok(times.every((at) => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(at)), times.join());
+      assert.deepEqual(times, [...times].sort(), 'oldest first');
+    }
   });
 });

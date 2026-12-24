@@ -25,8 +25,8 @@ export type Contract = z.infer<typeof Contract>;
 export type DoneItem = Contract['doneItems'][number];
 
 export type Ticket = { title: string; description: string };
-/** One saved version of the description. */
-export type Edit = { editor: string; description: string };
+/** One saved version of the description. `editor` is null when we can't tell who made it. */
+export type Edit = { editor: string | null; description: string };
 
 /** What `check` saves under an item after running its command without limits. */
 export type SavedResult = { outcome: 'proven' | 'failed'; commit: string };
@@ -36,7 +36,7 @@ export type Stage =
   | { type: 'needs contract' }
   | { type: 'broken contract'; message: string }
   | { type: 'unlocked' }
-  | { type: 'ticked'; doneItems: DoneItem[] }; // Only a lock once `lockedBy` confirms who ticked it.
+  | { type: 'ticked'; doneItems: DoneItem[] }; // Only a lock once `readLock` confirms who ticked it.
 
 const DECISIONS = '<!-- provendone:decisions -->';
 const CONTRACT = /<!-- provendone:contract (\w+) -->/;
@@ -63,24 +63,10 @@ export function stage({ title, description }: Ticket): Stage {
   return lock[2] === ' ' ? { type: 'unlocked' } : { type: 'ticked', doneItems: items.items };
 }
 
-/**
- * Who locked exactly this text, or null if nobody did. `history` is newest first.
- * Finds the edit that ticked the box. Any change to the agreed text since then cancels the lock, whoever made it.
- */
-export function lockedBy(description: string, history: Edit[]): string | null {
-  const agreed = agreedText(description);
-  let editor: string | null = null;
-  for (const edit of history) {
-    if (!/[xX]/.test(LOCK.exec(split(edit.description).contract ?? '')?.[2] ?? '')) return editor;
-    if (agreedText(edit.description) !== agreed) return null;
-    editor = edit.editor;
-  }
-  return null; // We never saw the box unticked, so we can't tell who ticked it.
-}
-
-/** Everyone who ever locked a version of this ticket, even if that lock was cancelled later. `history` is newest first. */
-export function everLockedBy(history: Edit[]): string[] {
-  return [...new Set(history.map((edit, index) => lockedBy(edit.description, history.slice(index))).filter((by) => by !== null))];
+/** The "Lock this feature" checkbox of a contract. */
+export function lockBox(description: string): 'ticked' | 'unticked' | 'missing' {
+  const box = LOCK.exec(split(description).contract ?? '')?.[2];
+  return box === undefined ? 'missing' : box === ' ' ? 'unticked' : 'ticked';
 }
 
 /**
@@ -216,7 +202,7 @@ function requestId(title: string, request: string): string {
 }
 
 /** Everything a lock agrees to. Ticks, commit lines and saved results inside the contract are progress, not part of the agreement. */
-function agreedText(description: string): string {
+export function agreedText(description: string): string {
   const { request, contract } = split(description);
   return request + withoutProgressLines(contract ?? '').replace(/^([-*] )\[[xX]\]/gm, '$1[ ]').trimEnd();
 }
@@ -247,5 +233,6 @@ function readDoneItems(contract: string): DoneItems {
 
 /** GitHub's editor saves Windows line endings. */
 const unix = (value: string) => value.replaceAll('\r\n', '\n');
+export const sameText = (a: string, b: string) => unix(a).trimEnd() === unix(b).trimEnd();
 /** One line, so agent text can't add its own boxes or headings. The zero-width space stops it notifying people. */
 const line = (value: string) => value.replace(/\s+/g, ' ').replaceAll('@', '@\u200b');

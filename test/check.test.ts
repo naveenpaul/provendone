@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import type { DoneItem } from '../src/contract.js';
-import { BALANCE, builtRepo, changeAndLock, command, countedItem, FEATURE, marked, NOT_RUN, PHONE, QUESTION, shown, SILENT, tick, untick, YES } from './built-repo.js';
+import { BALANCE, builtRepo, changeAndLock, CHEAPER, command, countedItem, DIFFERENT, FEATURE, marked, NOT_RUN, PHONE, QUESTION, shown, SILENT, tick, TITLE, untick, YES } from './built-repo.js';
 
 const CHECK = ['check', '7'];
 const NOT_PROVEN = 'not proven: passes without the change';
@@ -345,6 +345,81 @@ describe('check', { concurrency: 4 }, () => {
       assert.equal(runs(), 2);
       assert.equal(repo.body(), after);
     }
+  });
+
+  test('check puts the locked text back after an outsider edit', async () => {
+    const { item, runs } = countedItem('Uses a login');
+    const repo = await builtRepo([BALANCE, PHONE, item]);
+    await repo.run(CHECK, [], YES);
+    repo.edit('owner', tick(PHONE.text));
+    assert.equal((await repo.run(CHECK)).status, 0);
+    const good = repo.body();
+
+    // Changed words, and a removed tick and saved result.
+    repo.edit('stranger', (body) => untick(PHONE.text)(CHEAPER(body)).replace(/\n {2}Saved result: .*/, ''));
+    const { status, stdout, stderr } = await repo.run(CHECK);
+    assert.equal(status, 0, stdout + stderr);
+    assert.ok(stdout.includes(DIFFERENT), stdout);
+    assert.match(stdout, /Put the exact locked text back in issue #7\./);
+    assert.ok(stdout.includes(shown(PHONE, 'ticked by owner')), stdout);
+    assert.equal(repo.body(), good);
+    assert.equal(runs(), 2, 'the saved result still counts');
+
+    // The text goes back before any new result is saved.
+    repo.newerCommit();
+    repo.edit('stranger', CHEAPER);
+    const versions = repo.versions().length;
+    await repo.run(CHECK);
+    const [restored, saved, ...more] = repo.versions().slice(versions);
+    assert.equal(restored, good);
+    assert.equal(saved, repo.body());
+    assert.ok(saved?.includes(`Check commit: ${repo.latest()}`), saved);
+    assert.deepEqual(more, []);
+    assert.doesNotMatch((await repo.run(CHECK)).stdout, /something different/);
+  });
+
+  test('a tick beside outsider changes does not count', async () => {
+    const repo = await builtRepo([EXISTS, PHONE]);
+    await repo.run(CHECK);
+    const good = repo.body();
+    repo.edit('stranger', (body) => body.replace('Customers can pay in parts.', 'Customers can pay nothing.'));
+    repo.edit('owner', tick(PHONE.text));
+    assert.match((await repo.run(['clarify', '7'])).stdout, /still locked[^]*owner ticked[^]*locked text must be put back before the item is ticked again/);
+    const { status, stdout } = await repo.run(CHECK);
+    assert.equal(status, 1);
+    assert.ok(stdout.includes(WAITING), stdout);
+    assert.match(stdout, /owner ticked or unticked an item beside those changes, so that doesn't count\. The locked text must be put back before the item is ticked again/);
+    assert.equal(repo.body(), good);
+
+    repo.edit('owner', tick(PHONE.text));
+    const again = await repo.run(CHECK);
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.ok(again.stdout.includes(shown(PHONE, 'ticked by owner')), again.stdout);
+  });
+
+  test('an outsider title change is ignored and put back', async () => {
+    const repo = await builtRepo([BALANCE]);
+    repo.git(['push', '-q', 'origin', 'HEAD:refs/pull/3/head'], repo.workplace);
+    repo.setPull({ issues: ['made-up/shop#7'], labels: [] });
+    repo.rename('stranger', 'Free orders');
+    const gate = await repo.run(['gate', '3']);
+    assert.equal(gate.status, 0, gate.stdout + gate.stderr);
+    assert.ok(gate.stdout.includes(DIFFERENT), gate.stdout);
+    assert.equal(repo.title(), 'Free orders');
+
+    const { status, stdout, stderr } = await repo.run(CHECK);
+    assert.equal(status, 0, stdout + stderr);
+    assert.match(stdout, /Put the exact locked text back/);
+    assert.equal(repo.title(), TITLE);
+    assert.equal((await repo.run(['gate', '3'])).status, 0);
+
+    repo.rename('owner', 'Payments in parts');
+    for (const args of [['gate', '3'], CHECK]) {
+      const run = await repo.run(args);
+      assert.equal(run.status, 1);
+      assert.match(run.stderr, /not locked/);
+    }
+    assert.equal(repo.title(), 'Payments in parts');
   });
 
   test('runs a marked command again when needed', async () => {

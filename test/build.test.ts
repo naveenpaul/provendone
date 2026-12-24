@@ -57,6 +57,20 @@ describe('build', { concurrency: 4 }, () => {
     }
   });
 
+  test('builds the locked text after an outsider edit', async () => {
+    const repo = lockedRepo();
+    repo.edit('stranger', (b) => b.replace('leaves 6000', 'leaves 0'));
+    repo.rename('stranger', 'Free orders');
+    const before = repo.versions();
+    const { status, stdout, stderr } = await repo.run(BUILD, [work]);
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, /Issue #7 shows something different from its locked text/);
+    assert.ok(repo.prompts().includes(JSON.stringify({ title: TITLE, description: lock(contract) })), repo.prompts());
+    assert.doesNotMatch(repo.prompts(), /leaves 0|Free orders/);
+    assert.deepEqual(repo.versions(), before);
+    assert.equal(repo.title(), 'Free orders');
+  });
+
   test('starts from the latest default branch on GitHub', async () => {
     const repo = lockedRepo();
     // Someone else pushed a commit. Here there is an unpushed commit and an unsaved file.
