@@ -18,7 +18,7 @@ const [name, number = ''] = process.argv.slice(2);
 const command = COMMANDS.find((known) => known === name);
 if (command === undefined || !/^\d+$/.test(number)) fail(USAGE, 2);
 const missing = await findMissing(command);
-if (missing.length > 0) fail(`Nothing was started. Fix this first:\n${missing.map((problem) => `  ${problem}`).join('\n')}`);
+if (missing.length > 0) fail(`${command === 'gate' ? 'Something failed.\n' : ''}Nothing was started. Fix this first:\n${missing.map((problem) => `  ${problem}`).join('\n')}`);
 
 // Loaded only now, because an old Node can't load all of it.
 const { build } = await import('./build.js');
@@ -141,18 +141,21 @@ async function runGate(): Promise<void> {
   switch (result.type) {
     case 'not one issue': {
       const linked = result.issues.length === 0 ? 'no issue' : result.issues.map((issue) => `${issue.repo}#${issue.number}`).join(', ');
-      fail(`Blocked: a PR must link exactly one issue from this repo, for example with "Closes #7" in its description. This one links ${linked}.\nIf it needs no contract, someone with write access can add the label "${NO_CONTRACT}".`);
+      fail(`Something failed.\nBlocked: a PR must link exactly one issue from this repo, for example with "Closes #7" in its description. This one links ${linked}.\nIf it needs no contract, someone with write access can add the label "${NO_CONTRACT}".`);
     }
     case 'passed':
     case 'blocked':
       showGate(result);
       break;
     case 'failed':
-      fail(`Blocked: ${result.message}`);
+      fail(`Something failed.\nBlocked: ${result.message}`);
   }
 }
 
-function showGate({ type, commit, own, broken, oldTests }: Extract<GateResult, { type: 'passed' | 'blocked' }>): void {
+type Decided = Extract<GateResult, { type: 'passed' | 'blocked' }>;
+
+function showGate(result: Decided): void {
+  const { type, commit, own, broken, oldTests } = result;
   if (own.type !== 'no contract needed') showItems(own.items);
   showBroken(broken);
   if (oldTests.type !== 'unchanged') {
@@ -160,15 +163,60 @@ function showGate({ type, commit, own, broken, oldTests }: Extract<GateResult, {
     if (oldTests.type === 'approved') console.log(`  ${oldTests.by} added the label "${APPROVED}".`);
   }
 
-  const why = [
-    ...(own.type === 'not done' ? [`not everything in issue #${own.issue} is proven for commit ${commit}.`] : []),
-    ...(broken.length > 0 ? [`commit ${commit} breaks finished work. ${OLDER_THAN_MAIN}`] : []),
-    ...(oldTests.type === 'waiting for approval' ? [`${HOW_TO_APPROVE} It must be added after the latest commit, so if it is already there, remove it and add it again.`] : []),
-  ];
-  if (type === 'blocked') fail(`\n${why.map((reason) => `Blocked: ${reason}`).join('\n')}`);
+  if (type === 'blocked') fail(`\n${explainBlocked(result)}`);
   console.log(own.type === 'no contract needed'
     ? `\nPassed: ${own.by} added the label "${NO_CONTRACT}", and finished work still works.`
     : `\nPassed: everything in issue #${own.issue} is proven for commit ${commit}.`);
+}
+
+/** The last thing a blocked check says: whether something failed, and what a person must do and where. */
+function explainBlocked({ commit, own, broken, oldTests }: Decided): string {
+  const { failures, steps } = own.type === 'no contract needed' ? { failures: [], steps: [] } : explainItems(own.issue, own.items, commit);
+  failures.push(...broken.map(({ issue, item }) => `Commit ${commit} breaks finished work: "${item.text}" in finished issue #${issue}. ${OLDER_THAN_MAIN}`));
+  const rerun = steps.length > 0 ? ['Open this check from the PR page and choose "Re-run jobs".'] : []; // A new label already runs it again.
+  if (oldTests.type === 'waiting for approval') {
+    const addAgain = 'It must be added after the latest commit, so if it is already there, remove it and add it again.';
+    if (own.type === 'all done' && failures.length === 0) {
+      return `All proven. Waiting for someone with write access to add the label '${APPROVED}' on the PR page. ${addAgain}`;
+    }
+    steps.push(`Someone with write access must add the label '${APPROVED}' on the PR page. ${addAgain}`);
+  }
+  const todo = [...steps, ...rerun].map((step, index) => `\n  ${index + 1}. ${step}`).join('');
+  if (failures.length === 0) return `Nothing failed. Waiting for a person:${todo}`;
+  return `Something failed:${failures.map((failure) => `\n  - ${failure}`).join('')}${todo === '' ? '' : `\nOnce that is fixed, a person must do this:${todo}`}`;
+}
+
+function explainItems(issue: number, items: CheckedItem[], commit: string): { failures: string[]; steps: string[] } {
+  const failures: string[] = [];
+  const notRun: string[] = [];
+  const toTick: string[] = [];
+  for (const { item, result } of items) {
+    switch (result.type) {
+      case 'fails':
+      case 'passes without the change':
+        failures.push(`"${item.text}" in issue #${issue} is ${describe(result)}.`);
+        break;
+      case 'not run':
+        notRun.push(`"${item.text}"`);
+        break;
+      case 'waiting for a person':
+        toTick.push(`"${item.text}"`);
+        break;
+      case 'proven':
+      case 'ticked by a person':
+        break;
+    }
+  }
+  const check = `run "provendone check ${issue}"`;
+  // Checking also makes the issue show the latest commit, so it comes before the ticks.
+  const older = notRun.length > 0 ? '' : ` If the issue shows an older commit than ${commit.slice(0, 7)}, or none, first ${check} on your own computer.`;
+  return {
+    failures,
+    steps: [
+      ...(notRun.length > 0 ? [`Someone with write access must ${check} in a terminal on their own computer and type yes, to save a pass for ${notRun.join(', ')}.`] : []),
+      ...(toTick.length > 0 ? [`Someone with write access must check and tick ${toTick.join(', ')} in issue #${issue}.${older}`] : []),
+    ],
+  };
 }
 
 function showBroken(broken: OldProof[]): void {

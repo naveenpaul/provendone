@@ -42,7 +42,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
       - name: Check the PR against its contract
-        run: node dist/src/cli.js gate "$PR"
+        run: node dist/src/cli.js gate "$PR" 2>&1 # One stream, so what it says last is also last in the log.
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Stop if this result is for an older commit
