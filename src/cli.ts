@@ -1,13 +1,10 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
-import { build } from './build.js';
-import { check, describe, type CheckedItem, type OldProof, type Person, type Request } from './check.js';
-import { clarify } from './clarify.js';
+import type { CheckedItem, OldProof, Person, Request } from './check.js';
 import type { ChangedTest } from './finished.js';
-import { APPROVED, gate, NO_CONTRACT, type GateResult } from './gate.js';
+import type { GateResult } from './gate.js';
 import type { Workplace } from './git.js';
-import { describeDifference } from './lock.js';
-import { pr } from './pr.js';
+import { COMMANDS, findMissing, NO_WINDOWS } from './needs.js';
 
 const USAGE = `Usage:
   provendone clarify <issue number>  Move the issue one step closer to a locked contract. Run it again after each step
@@ -16,11 +13,24 @@ const USAGE = `Usage:
   provendone pr <issue number>       Prove everything again, then open a PR. If anything is missing, list it instead
   provendone gate <PR number>        Check that a PR meets its locked contract. GitHub runs this on every PR`;
 
+if (process.platform === 'win32') fail(NO_WINDOWS);
+const [name, number = ''] = process.argv.slice(2);
+const command = COMMANDS.find((known) => known === name);
+if (command === undefined || !/^\d+$/.test(number)) fail(USAGE, 2);
+const missing = await findMissing(command);
+if (missing.length > 0) fail(`Nothing was started. Fix this first:\n${missing.map((problem) => `  ${problem}`).join('\n')}`);
+
+// Loaded only now, because an old Node can't load all of it.
+const { build } = await import('./build.js');
+const { check, describe } = await import('./check.js');
+const { clarify } = await import('./clarify.js');
+const { APPROVED, gate, NO_CONTRACT } = await import('./gate.js');
+const { describeDifference } = await import('./lock.js');
+const { pr } = await import('./pr.js');
+
 const OLDER_THAN_MAIN = 'If the branch is older than that finished work, bring in the main branch first.';
 const HOW_TO_APPROVE = `someone with write access must agree to the changed tests by adding the label "${APPROVED}".`;
 
-const [command, number = ''] = process.argv.slice(2);
-if (!/^\d+$/.test(number)) fail(USAGE, 2);
 switch (command) {
   case 'clarify':
     await runClarify();
@@ -37,8 +47,6 @@ switch (command) {
   case 'gate':
     await runGate();
     break;
-  default:
-    fail(USAGE, 2);
 }
 
 async function runClarify(): Promise<void> {
